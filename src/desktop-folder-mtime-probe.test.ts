@@ -31,7 +31,7 @@ vi.mock('node:timers/promises', () => {
   return { ...mock, default: mock };
 });
 
-// eslint-disable-next-line import-x/first, import-x/imports-first -- vi.mock must precede the import of the module under test.
+// eslint-disable-next-line import-x/first -- vi.mock must precede the import of the module under test.
 import { doesFolderMtimeTrackNewEntries } from './desktop-folder-mtime-probe.ts';
 
 describe('doesFolderMtimeTrackNewEntries', () => {

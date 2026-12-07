@@ -224,9 +224,9 @@ vi.mock('./path-ino-map.ts', () => ({
   }
 }));
 
-// eslint-disable-next-line import-x/first, import-x/imports-first -- vi.mock must precede the import of the module under test.
+// eslint-disable-next-line import-x/first -- vi.mock must precede the import of the module under test.
 import { ExternalRenameHandlerComponent } from './desktop-external-rename-handler-component.ts';
-// eslint-disable-next-line import-x/first, import-x/imports-first -- vi.mock must precede the import of the module under test.
+// eslint-disable-next-line import-x/first -- vi.mock must precede the import of the module under test.
 import { PollingMode } from './plugin-settings.ts';
 
 let app: AppOriginal;

@@ -124,9 +124,9 @@ vi.mock('@mnaoumov/obsidian-lib/components/settings-migration-component', async 
   };
 });
 
-// eslint-disable-next-line import-x/first, import-x/imports-first -- vi.mock must precede imports.
+// eslint-disable-next-line import-x/first -- vi.mock must precede imports.
 import { PluginSettingsComponent } from './plugin-settings-component.ts';
-// eslint-disable-next-line import-x/first, import-x/imports-first -- vi.mock must precede the import of the module under test.
+// eslint-disable-next-line import-x/first -- vi.mock must precede the import of the module under test.
 import { Plugin } from './plugin.ts';
 
 const manifest = castTo<PluginManifest>({
