@@ -141,6 +141,7 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
     await loop({
       abortSignal: this.abortSignalComponent.abortSignal,
       buildNoticeMessage: ({ item, iterationString }) => `Preparing files ${iterationString} - ${item.path}`,
+      // eslint-disable-next-line obsidian-dev-toolkit/no-vault-walk-before-metadata-cache-ready -- The path-inode map must be current before the watcher starts, or an external rename during indexing is read as a delete plus a create; this walk stats paths only, never getFileCache().
       items: this.app.vault.getAllLoadedFiles(),
       pluginNoticeComponent: this.pluginNoticeComponent,
       processItem: async (file) => {

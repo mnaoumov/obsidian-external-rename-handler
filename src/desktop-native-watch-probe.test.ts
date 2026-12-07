@@ -47,7 +47,7 @@ vi.mock('node:timers', () => {
   return { ...mock, default: mock };
 });
 
-// eslint-disable-next-line import-x/first, import-x/imports-first -- vi.mock must precede the import of the module under test.
+// eslint-disable-next-line import-x/first -- vi.mock must precede the import of the module under test.
 import { doesNativeWatcherSeeNewEntries } from './desktop-native-watch-probe.ts';
 
 let watcherStub: WatcherStub;
