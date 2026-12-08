@@ -2,53 +2,80 @@
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?logo=buy-me-a-coffee&logoColor=black)](https://www.buymeacoffee.com/mnaoumov) [![GitHub release](https://img.shields.io/github/v/release/mnaoumov/obsidian-external-rename-handler)](https://github.com/mnaoumov/obsidian-external-rename-handler/releases) [![Obsidian downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fobsidianmd%2Fobsidian-releases%2Fmaster%2Fcommunity-plugin-stats.json&query=%24%5B%27external-rename-handler%27%5D.downloads&label=Obsidian%20downloads)](https://community.obsidian.md/plugins/external-rename-handler) [![Minimum Obsidian version](https://img.shields.io/github/manifest-json/minAppVersion/mnaoumov/obsidian-external-rename-handler?label=Obsidian)](https://github.com/mnaoumov/obsidian-external-rename-handler/blob/main/manifest.json) [![Coverage: 100%](https://img.shields.io/badge/coverage-100%25-brightgreen)](https://github.com/mnaoumov/obsidian-external-rename-handler)
 
-Rename a note inside [Obsidian](https://obsidian.md/) and every link to it is updated. Rename the same file in your file manager, from a script, or through a sync client, and Obsidian sees a delete followed by a create — so the links are not updated, and every note that pointed at it is left pointing at nothing.
-
-This plugin recognizes those external renames for what they are and reports them to Obsidian as a single rename, so the file keeps its identity instead of arriving as a stranger. Rewriting the links that pointed at the old name is then done by [Advanced Rename and Delete Handler](https://github.com/mnaoumov/obsidian-advanced-rename-and-delete-handler) — see [Renames](#renames) below.
-
-> [!WARNING]
->
-> A rename is recognized only where the file keeps its identity on disk (its inode), and not every file system keeps it: see [05 File systems](<./demo-vault/05 File systems.md>).
->
-> Only files and folders inside the vault that Obsidian tracks are handled, and never those whose names start with `.` (dot). See [03 How it works](<./demo-vault/03 How it works.md#limitations-be-honest-with-yourself>) for every limit.
+Recognizes a rename made outside Obsidian, in a file manager, a script or a sync client, and reports it to Obsidian as a rename instead of a delete followed by a create.
 
 <!-- markdownlint-disable MD033 -->
 
-<a href="https://github.com/mnaoumov/obsidian-external-rename-handler/blob/HEAD/images/screenshots/screenshot-desktop-1.png"><img src="images/screenshots/screenshot-desktop-1.png" alt="A note open in Obsidian, named Chapter one" width="600"></a>
-
-<details>
-<summary>More screenshots</summary>
-
-<a href="https://github.com/mnaoumov/obsidian-external-rename-handler/blob/HEAD/images/screenshots/screenshot-desktop-2.png"><img src="images/screenshots/screenshot-desktop-2.png" alt="Renamed in your file manager — the open note followed it" width="600"></a>
-
-</details>
+<a href="https://github.com/mnaoumov/obsidian-external-rename-handler/blob/HEAD/images/films/external-rename.mp4"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/mnaoumov/obsidian-external-rename-handler/HEAD/images/films/external-rename.png"><img src="images/films/external-rename.gif" alt="A note open in Obsidian is renamed on disk from Chapter one to The beginning, and its open tab and the Files pane follow it" width="600"></picture></a>
 
 <!-- markdownlint-enable MD033 -->
 
-## Demo vault
+- A file renamed or moved outside Obsidian keeps its identity: its open tab and the Files pane follow it.
+- Renames made while Obsidian was closed are recognized when it starts again.
+- Whole folders moved outside Obsidian are handled the same way.
+- Links to the old name are rewritten by [`Advanced Rename and Delete Handler`](https://community.obsidian.md/plugins/advanced-rename-and-delete-handler), which this plugin offers to install.
+- Every file system it was measured on is listed, with where detection works and where it cannot.
 
-**The documentation is a demo vault.** Every feature has a note that explains what it does and why you would want it, with a note ready to rename and backlinks ready to watch.
+## Quick start
 
-**[Start reading here](<./demo-vault/00 Start.md>)** — it is plain markdown, so it works on `GitHub` with nothing installed.
+1. Install the plugin from [the official Community Plugins repository](https://community.obsidian.md/plugins/external-rename-handler) and enable it. It is desktop-only.
+2. Accept its offer to install `Advanced Rename and Delete Handler`, if you want the links to a renamed file rewritten too.
+3. Rename a note in your file manager: Obsidian sees a rename, and its open tab follows it.
 
-A copy of the vault ships with every release. You can access it via any of the following:
+A rename is recognized only where the file keeps its identity on disk (its inode), which not every file system does, and only for files Obsidian tracks whose names do not start with `.`. See [File systems](https://mnaoumov.dev/obsidian-external-rename-handler/guides/file-systems/) and [the limitations](https://mnaoumov.dev/obsidian-external-rename-handler/guides/how-it-works/#limitations-be-honest-with-yourself).
 
-1. Running the `External Rename Handler: Open demo vault` command.
-2. Downloading `external-rename-handler-demo-vault.zip` from the [Releases](https://github.com/mnaoumov/obsidian-external-rename-handler/releases). It unzips into a single `external-rename-handler-demo-vault-<version>` folder.
-3. Browsing its source in [`demo-vault/`](./demo-vault/README.md) in this repository.
+The documentation is a demo vault, with a note ready to rename and backlinks ready to watch. You can open it by:
 
-## What it does
+1. [Browsing it online](https://mnaoumov.dev/obsidian-external-rename-handler/), with nothing installed.
+2. Running the `External Rename Handler: Open demo vault` command.
+3. Downloading `external-rename-handler-demo-vault.zip` from the [Releases](https://github.com/mnaoumov/obsidian-external-rename-handler/releases).
 
-- **A rename made outside Obsidian is recognized as a rename**, instead of arriving as an unrelated delete and create. [01 External renames](<./demo-vault/01 External renames.md>)
-- **A rename made while Obsidian was closed** is recognized when Obsidian starts again. [03 How it works](<./demo-vault/03 How it works.md#renames-made-while-obsidian-was-closed>)
-- **Moving a file, and moving whole folders**, are handled the same way. [02 Moving and folders](<./demo-vault/02 Moving and folders.md>)
-- **How the detection works**, and therefore where its limits are — worth reading before trusting it with anything irreversible. [03 How it works](<./demo-vault/03 How it works.md>)
-- **Which file systems it works on**, each one measured. [05 File systems](<./demo-vault/05 File systems.md>)
-- **Every setting**, by the key it is stored under. [04 Settings](<./demo-vault/04 Settings.md>)
+## Feature tour
 
-## Renames
+### External renames
 
-Since **4.0.0** this plugin no longer rewrites links itself: [Advanced Rename and Delete Handler](https://github.com/mnaoumov/obsidian-advanced-rename-and-delete-handler) owns rename and delete handling for the whole vault. This plugin sees the rename your file manager made, that one updates the notes pointing at the old name. This plugin offers to install it, once, and carries your old `Should update links` value over for you to approve. Decline, and external renames are still detected — the file keeps its identity, its open tab and the file explorer follow it — but the links are left as they were.
+Rename a file in your file manager, from a script or through a sync client, and Obsidian on its own sees a delete followed by a create: the open tab closes and the file arrives as a stranger. This plugin pairs the two by the file's inode and reports one rename, so the file keeps its identity.
+
+<!-- markdownlint-disable MD033 -->
+
+<a href="https://github.com/mnaoumov/obsidian-external-rename-handler/blob/HEAD/images/screenshots/screenshot-desktop-2.png"><img src="images/screenshots/screenshot-desktop-2.png" alt="Renamed in your file manager — the open note followed it" width="600"></a>
+
+<!-- markdownlint-enable MD033 -->
+
+More: [External renames](https://mnaoumov.dev/obsidian-external-rename-handler/guides/external-renames/)
+
+### Moving files and folders
+
+A file moved to another folder, and a whole folder moved or renamed, are recognized the same way.
+
+More: [Moving and folders](https://mnaoumov.dev/obsidian-external-rename-handler/guides/moving-and-folders/)
+
+### Renames made while Obsidian was closed
+
+When Obsidian starts, a file at a path the plugin does not know, whose inode it remembers under a path now gone, is reported as the rename it was.
+
+More: [How it works](https://mnaoumov.dev/obsidian-external-rename-handler/guides/how-it-works/#renames-made-while-obsidian-was-closed)
+
+### Updating links
+
+Since 4.0.0 this plugin no longer rewrites links itself: `Advanced Rename and Delete Handler` owns rename and delete handling for the whole vault. This plugin offers to install it, once, and carries your old `Should update links` value over for you to approve. Decline, and external renames are still detected, but the links are left as they were.
+
+More: [Settings](https://mnaoumov.dev/obsidian-external-rename-handler/guides/settings/#link-updates-moved-to-another-plugin)
+
+### File systems
+
+Detection rests on the inode, and each file system was measured: local disks, cloud drives, network shares, WSL and removable drives, with where it works and where it does not.
+
+More: [File systems](https://mnaoumov.dev/obsidian-external-rename-handler/guides/file-systems/)
+
+## Documentation
+
+- [Documentation](https://mnaoumov.dev/obsidian-external-rename-handler/): the demo vault as a website, one guide per feature.
+- [External renames](https://mnaoumov.dev/obsidian-external-rename-handler/guides/external-renames/), [Moving and folders](https://mnaoumov.dev/obsidian-external-rename-handler/guides/moving-and-folders/), [How it works](https://mnaoumov.dev/obsidian-external-rename-handler/guides/how-it-works/), [Settings](https://mnaoumov.dev/obsidian-external-rename-handler/guides/settings/) and [File systems](https://mnaoumov.dev/obsidian-external-rename-handler/guides/file-systems/): one guide each.
+- [Debugging](https://mnaoumov.dev/obsidian-lib/guides/debugging/): debug messages for this plugin (id: `external-rename-handler`) are hidden by default.
+- [Changelog](https://github.com/mnaoumov/obsidian-external-rename-handler/blob/HEAD/CHANGELOG.md)
+- [Contributing](https://github.com/mnaoumov/obsidian-external-rename-handler/blob/HEAD/CONTRIBUTING.md)
+- [Beta versions](https://github.com/mnaoumov/obsidian-external-rename-handler/releases): install the latest beta with [BRAT](https://community.obsidian.md/plugins/obsidian42-brat), by clicking [Install via BRAT](https://intradeus.github.io/http-protocol-redirector?r=obsidian://brat?plugin=https://github.com/mnaoumov/obsidian-external-rename-handler).
 
 ## See also
 
@@ -63,32 +90,6 @@ Since **4.0.0** this plugin no longer rewrites links itself: [Advanced Rename an
 | [`Vault File Refresh`](https://community.obsidian.md/plugins/vault-file-refresh) | Polls for externally added and changed files; Flatpak and network-drive use | Different event scope: recognizes external renames, not only new files |
 
 Last searched for similar plugins on 2026-11-23.
-
-## Installation
-
-The plugin is available in [the official Community Plugins repository](https://community.obsidian.md/plugins/external-rename-handler).
-
-### Beta versions
-
-To install the latest beta release of this plugin (regardless if it is available in [the official Community Plugins repository](https://community.obsidian.md) or not), follow these steps:
-
-1. Ensure you have the [BRAT plugin](https://community.obsidian.md/plugins/obsidian42-brat) installed and enabled.
-2. Click [Install via BRAT](https://intradeus.github.io/http-protocol-redirector?r=obsidian://brat?plugin=https://github.com/mnaoumov/obsidian-external-rename-handler).
-3. An Obsidian pop-up window should appear. In the window, click the `Add plugin` button once and wait a few seconds for the plugin to install.
-
-## Debugging
-
-By default, debug messages for this plugin (id: `external-rename-handler`) are hidden.
-
-If you need to enable them, refer to the [documentation](https://mnaoumov.dev/obsidian-lib/guides/debugging/).
-
-## Changelog
-
-All notable changes to this project will be documented in the [CHANGELOG](./CHANGELOG.md).
-
-## Contributing
-
-Contributions are welcome — see [CONTRIBUTING](./CONTRIBUTING.md) to get set up.
 
 ## Support
 
