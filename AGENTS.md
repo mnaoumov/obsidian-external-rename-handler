@@ -8,6 +8,10 @@ Open issues through the [issue forms](https://github.com/mnaoumov/obsidian-exter
 
 Filing from the CLI or the API (`gh issue create --body`, or an AI agent filing for you) skips the form, and `gh issue create --template` cannot load an issue form. In that case, open the matching form in [`.github/ISSUE_TEMPLATE/`](https://github.com/mnaoumov/obsidian-external-rename-handler/tree/HEAD/.github/ISSUE_TEMPLATE), copy every field as a `### <label>` heading in the form's order, and fill in each one. Always state the plugin version, the Obsidian version and your operating system.
 
+## The documentation site is the demo vault
+
+`https://mnaoumov.dev/obsidian-external-rename-handler/` is built from `demo-vault/` by `npm run docs:build` (`buildPluginDocsSite` from `@mnaoumov/obsidian-dev-toolkit/docs-site/plugin-docs-site`, configured in `scripts/docs-site-config.ts`), and deployed by `.github/workflows/build-pages.yml` on each release or a dispatch on `main`. A numbered vault-root note becomes `guides/<slug>/` with its number dropped (`01 External renames.md` is `guides/external-renames/`), `00 Start.md` is the home page, and other notes are pages under `vault/`. Renaming a numbered note therefore moves its URL, which the README links to. The generated pages under `docs/src/content/docs/` are gitignored.
+
 ## Overview
 
 `External Rename Handler` is an Obsidian plugin that recognizes renames made outside of Obsidian (e.g. from the OS file explorer or another app) and reports them to Obsidian as real renames, so the file keeps its identity instead of arriving as an unrelated delete plus create. It is built on `@mnaoumov/obsidian-lib`, with tooling from `@mnaoumov/obsidian-dev-toolkit` and `@mnaoumov/typescript-dev-toolkit`.
