@@ -1,5 +1,26 @@
 # CHANGELOG
 
+## 4.2.0
+
+This release has 1 new feature, 2 fixes and 5 documentation changes. 7 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
+
+### New
+
+- **settings:** link the update notice straight to the repository changelog
+
+### Fixed
+
+- **deps:** float `@mnaoumov/obsidian-lib` to ^13.2.0
+- **deps:** float @mnaoumov/typescript-dev-toolkit to ^11.1.2
+
+### Documentation
+
+- move the README to the four-audience shape
+- record the hero film of an external rename
+- build the documentation site from the demo vault
+- **readme:** add the missing comma to the Debugging section
+- write command names as one code span
+
 ## 4.1.4
 
 This release has 1 improvement and 3 documentation changes. 7 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
