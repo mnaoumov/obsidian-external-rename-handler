@@ -264,6 +264,9 @@ function createApp(): AppOriginal {
   triggerMock = vi.fn();
   seedOnRawTarget(newApp.vault, 'trigger', triggerMock);
   seedOnRawTarget(newApp, 'internalPlugins', { getEnabledPluginById: vi.fn(() => null) });
+  seedOnRawTarget(newApp.metadataCache, 'initialized', true);
+  // Still indexing at layout ready, so the component has to wait for the `onCleanCache` callback.
+  seedOnRawTarget(newApp.metadataCache, 'isCacheClean', vi.fn().mockReturnValueOnce(false).mockReturnValue(true));
   seedOnRawTarget(
     newApp.metadataCache,
     'onCleanCache',
