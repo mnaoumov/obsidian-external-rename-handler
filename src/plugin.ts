@@ -56,6 +56,7 @@ export class Plugin extends PluginBase {
 
     this.addChild(
       new PluginSettingsTabComponent({
+        gitHubRepo: 'mnaoumov/obsidian-external-rename-handler',
         plugin: this,
         pluginSettingsTab
       })
