@@ -81,7 +81,7 @@ beforeAll(async () => {
   await applyObsidianTheme({ theme: 'dark', vaultPath: vaultPath() });
 
   await evalInObsidian({
-    async callback({ app, lib: { waitUntil }, oldTargetPath, sourceNotePath }) {
+    async callback({ app, lib: { useVaultConfig, waitUntil }, oldTargetPath, sourceNotePath }) {
       /*
        * Under the transport's ~30s per-closure cap, not at it. At 30_000 this ceiling was unreachable: the
        * whole eval is killed at the cap first, and reported as a bare transport timeout naming the harness
@@ -116,7 +116,10 @@ beforeAll(async () => {
 
       // ON, deliberately: the file's name is the subject of both frames, and the
       // inline title puts it in the editor too rather than only on the tab.
-      app.vault.setConfig('showInlineTitle', true);
+      // Set through the harness rather than `vault.setConfig`, so a late
+      // `vault.reloadConfig` cannot undo it between this closure and the shots.
+      await useVaultConfig({ values: { showInlineTitle: true } });
+      app.updateInlineTitleDisplay();
 
       await sleep(SETTLE_DELAY_IN_MILLISECONDS);
     },
