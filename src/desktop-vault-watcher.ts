@@ -36,9 +36,6 @@ export interface VaultWatcherEvent {
   readonly stats?: BigIntStats | Stats;
 }
 
-// `chokidar` 6 no longer exports `EventName` from any public entry point.
-export type VaultWatcherEventName = FSWatcherEventMap['all'][0];
-
 /**
  * The `chokidar` options the vault watcher passes through. It sets `cwd` and `ignored` itself, over any given, and
  * `depth` must be left out, since a depth makes `chokidar` 6 watch every folder on its own.
@@ -62,6 +59,9 @@ interface RawEventDetails {
 type VaultWatcherConstructorParams = WatchVaultParams;
 
 type VaultWatcherCreateWatcherOptions = ChokidarOptions;
+
+// `chokidar` 6 no longer exports `EventName` from any public entry point.
+type VaultWatcherEventName = FSWatcherEventMap['all'][0];
 
 /**
  * The debug namespace that logs each nameless invalidation, after which `chokidar` reconciles the whole watched scope.
