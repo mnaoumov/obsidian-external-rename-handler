@@ -1,10 +1,6 @@
 import type { AbortSignalComponent } from '@mnaoumov/obsidian-lib/components/abort-signal-component';
 import type { PluginNoticeComponent } from '@mnaoumov/obsidian-lib/components/plugin-notice-component';
 import type {
-  FSWatcher,
-  FSWatcherEventMap
-} from 'chokidar';
-import type {
   BigIntStats,
   Stats
 } from 'node:fs';
@@ -20,29 +16,31 @@ import { loop } from '@mnaoumov/obsidian-lib/loop';
 import { ensureMetadataCacheReady } from '@mnaoumov/obsidian-lib/metadata-cache';
 import { convertAsyncToSync } from '@mnaoumov/typescript-lib/async';
 import { printError } from '@mnaoumov/typescript-lib/error';
-import { normalizeOptionalProperties } from '@mnaoumov/typescript-lib/object-utils';
+import {
+  noop,
+  noopAsync
+} from '@mnaoumov/typescript-lib/function';
 import { toPosixPath } from '@mnaoumov/typescript-lib/path';
 import { ensureNonNullable } from '@mnaoumov/typescript-lib/type-guards';
 import { getDataAdapterEx } from '@obsidian-typings/obsidian-public-latest/implementations';
 import { stat } from 'node:fs/promises';
-import {
-  isAbsolute,
-  join,
-  relative,
-  sep
-} from 'node:path';
+import { join } from 'node:path';
 import {
   normalizePath,
   TFile
 } from 'obsidian';
 
+import type {
+  VaultWatcher,
+  VaultWatcherEvent
+} from './desktop-vault-watcher.ts';
 import type { OnFileChangeFunction } from './patches/file-system-adapter-on-file-change-patch-component.ts';
 import type { FileStamp } from './path-ino-map.ts';
 import type { PluginSettingsComponent } from './plugin-settings-component.ts';
 
-import { watch } from './desktop-chokidar-watch.ts';
 import { doesFolderMtimeTrackNewEntries } from './desktop-folder-mtime-probe.ts';
 import { doesNativeWatcherSeeNewEntries } from './desktop-native-watch-probe.ts';
+import { watchVault } from './desktop-vault-watcher.ts';
 import { isDotFile } from './dot-file.ts';
 import { triggerOfflineRename } from './offline-rename-trigger.ts';
 import { FileSystemAdapterOnFileChangePatchComponent } from './patches/file-system-adapter-on-file-change-patch-component.ts';
@@ -50,9 +48,6 @@ import { PathInoMap } from './path-ino-map.ts';
 import { PollingMode } from './plugin-settings.ts';
 
 const NANOSECONDS_PER_MILLISECOND = 1_000_000;
-
-// `chokidar` 6 no longer exports `EventName` from any public entry point.
-type EventName = FSWatcherEventMap['all'][0];
 
 interface ExternalRenameHandlerComponentConstructorParams {
   readonly abortSignalComponent: AbortSignalComponent;
@@ -74,12 +69,7 @@ interface ExternalRenameHandlerComponentHandleRenameParams {
   readonly realPath: string;
 }
 
-interface ExternalRenameHandlerComponentHandleWatcherEventParams {
-  readonly event: EventName;
-  readonly path: string;
-  // `chokidar` 6 declares `Stats`, but on Windows an `add` from a directory scan carries `BigIntStats`, on either backend.
-  readonly stats?: BigIntStats | Stats;
-}
+type ExternalRenameHandlerComponentHandleWatcherEventParams = VaultWatcherEvent;
 
 interface OfflineRename {
   readonly file: TAbstractFile;
@@ -100,7 +90,9 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
   private readonly pluginNoticeComponent: PluginNoticeComponent;
   private readonly pluginSettingsComponent: PluginSettingsComponent;
 
-  private watcher: FSWatcher | null = null;
+  private registerWatcherQueue: Promise<void> = noopAsync();
+
+  private watcher: null | VaultWatcher = null;
 
   private get originalOnFileChange(): OnFileChangeFunction {
     return ensureNonNullable(this._originalOnFileChange);
@@ -287,6 +279,16 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
     this.originalOnFileChange(oldPath);
   }
 
+  private handleTopLevelFolderRemoval(folderPath: string): void {
+    // A top-level folder has a watch of its own, which is dropped the moment the folder goes, so nothing reports the
+    // entries below it. They are reported from the map instead, the deepest first, as `chokidar` reports a removed tree.
+    const prefix = `${folderPath}/`;
+    const paths = this.pathInoMap.getPaths().filter((path) => path.startsWith(prefix)).sort((a, b) => getDepth(b) - getDepth(a));
+    for (const path of paths) {
+      this.handleWatcherEvent({ event: 'unlink', path });
+    }
+  }
+
   private handleWatcherError(error: unknown): void {
     printError(new Error('File system watcher error', { cause: error }));
     this.originalOnFileChange('/');
@@ -354,18 +356,10 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
       }
       case 'unlink':
       case 'unlinkDir': {
-        const ino = this.pathInoMap.getIno(path);
-        if (ino === null) {
-          return;
+        if ($event === 'unlinkDir' && !path.includes('/')) {
+          this.handleTopLevelFolderRemoval(path);
         }
-
-        if (this.pluginSettingsComponent.settings.deletionRenameDetectionTimeoutInMilliseconds > 0) {
-          window.setTimeout(() => {
-            this.handleDeletion({ ino, path, realPath });
-          }, this.pluginSettingsComponent.settings.deletionRenameDetectionTimeoutInMilliseconds);
-        } else {
-          this.handleDeletion({ ino, path, realPath });
-        }
+        this.scheduleDeletion(path, realPath);
         break;
       }
       default: {
@@ -373,6 +367,10 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
         break;
       }
     }
+  }
+
+  private isAborted(): boolean {
+    return this.abortSignalComponent.abortSignal.aborted;
   }
 
   private isCachedEntryCurrent(file: TAbstractFile): boolean {
@@ -396,8 +394,15 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
   }
 
   private async registerWatcher(): Promise<void> {
-    // The probes are awaited before anything else, so that two calls waiting on them go on to replace the watcher one
-    // after the other.
+    // Starting the watcher awaits the top-level folders, so two calls running at once would each close the same old
+    // watcher and leave one of the new ones running unowned. They run one after the other instead.
+    const previous = this.registerWatcherQueue;
+    const current = previous.then(async () => this.registerWatcherNow());
+    this.registerWatcherQueue = current.catch(noop);
+    await current;
+  }
+
+  private async registerWatcherNow(): Promise<void> {
     const isPolling = await this.shouldPoll();
     if (this.abortSignalComponent.abortSignal.aborted) {
       return;
@@ -412,28 +417,32 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
     const adapter = getDataAdapterEx(this.app);
     const { pollingIntervalInMilliseconds } = this.pluginSettingsComponent.settings;
 
-    this.watcher = watch('.', {
-      // `chokidar` 6 rejects a polling interval that is not positive even on a native backend, so it goes to polling alone.
-      ...(isPolling && {
-        pollingBinaryInterval: pollingIntervalInMilliseconds,
-        pollingInterval: pollingIntervalInMilliseconds
-      }),
-      // Rename detection reads the inode off every `add`, and `chokidar` 6 passes `stats` only when its backend has them.
-      alwaysStat: true,
-      // `chokidar` 6 defaults `atomic` to `false` under polling, so it is set explicitly to keep both backends alike.
-      atomic: true,
-      // `auto` is one recursive `fs.watch` for the whole vault on Windows and macOS, and one per directory elsewhere.
-      backend: isPolling ? 'polling' : 'auto',
-      cwd: adapter.basePath,
-      ignored: (path: string): boolean => isDotFile(toVaultPath(this.fileSystemAdapter.basePath, path)),
-      ignoreInitial: true,
-      persistent: false
+    const watcher = await watchVault({
+      basePath: adapter.basePath,
+      onError: this.handleWatcherError.bind(this),
+      onEvent: this.handleWatcherEvent.bind(this),
+      options: {
+        // `chokidar` 6 rejects a polling interval that is not positive even on a native backend, so it goes to polling alone.
+        ...(isPolling && {
+          pollingBinaryInterval: pollingIntervalInMilliseconds,
+          pollingInterval: pollingIntervalInMilliseconds
+        }),
+        // Rename detection reads the inode off every `add`, and `chokidar` 6 passes `stats` only when its backend has them.
+        alwaysStat: true,
+        // `chokidar` 6 defaults `atomic` to `false` under polling, so it is set explicitly to keep both backends alike.
+        atomic: true,
+        // `auto` is a recursive `fs.watch` per top-level folder on Windows and macOS, and one per directory elsewhere.
+        backend: isPolling ? 'polling' : 'auto',
+        ignoreInitial: true,
+        persistent: false
+      }
     });
-
-    this.watcher.on('error', this.handleWatcherError.bind(this));
-    this.watcher.on('all', ($event: EventName, path: string, stats?: Stats) => {
-      this.handleWatcherEvent(normalizeOptionalProperties<ExternalRenameHandlerComponentHandleWatcherEventParams>({ event: $event, path, stats }));
-    });
+    // Unloading may have begun while the top-level folders were read.
+    if (this.isAborted()) {
+      await watcher.close();
+      return;
+    }
+    this.watcher = watcher;
   }
 
   /**
@@ -472,6 +481,21 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
     }
   }
 
+  private scheduleDeletion(path: string, realPath: string): void {
+    const ino = this.pathInoMap.getIno(path);
+    if (ino === null) {
+      return;
+    }
+
+    if (this.pluginSettingsComponent.settings.deletionRenameDetectionTimeoutInMilliseconds > 0) {
+      window.setTimeout(() => {
+        this.handleDeletion({ ino, path, realPath });
+      }, this.pluginSettingsComponent.settings.deletionRenameDetectionTimeoutInMilliseconds);
+    } else {
+      this.handleDeletion({ ino, path, realPath });
+    }
+  }
+
   /**
    * Decides between the polling and the native backend.
    *
@@ -495,6 +519,10 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
   }
 }
 
+function getDepth(path: string): number {
+  return path.split('/').length;
+}
+
 function isSameStamp(stamp: FileStamp | null, other: FileStamp): boolean {
   return stamp?.mtime === other.mtime && stamp.size === other.size;
 }
@@ -512,14 +540,4 @@ function toFileStamp(stats: BigIntStats | Stats): FileStamp {
     mtime: Math.round('mtimeNs' in stats ? Number(stats.mtimeNs) / NANOSECONDS_PER_MILLISECOND : stats.mtimeMs),
     size: Number(stats.size)
   };
-}
-
-// `chokidar` 6 hands `ignored` absolute paths, so a dot folder anywhere above the vault would hide the whole vault, and it
-// also asks about the vault's own ancestors, which are outside the vault and never a dot file of it.
-function toVaultPath(basePath: string, path: string): string {
-  if (!isAbsolute(path)) {
-    return path;
-  }
-  const vaultPath = relative(basePath, path);
-  return vaultPath === '..' || vaultPath.startsWith(`..${sep}`) || isAbsolute(vaultPath) ? '' : vaultPath;
 }

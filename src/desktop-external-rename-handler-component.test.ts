@@ -3,7 +3,6 @@ import type {
   PluginNoticeComponent,
   PluginNoticeComponentDelayedNotice
 } from '@mnaoumov/obsidian-lib/components/plugin-notice-component';
-import type { Scheduler } from 'chokidar';
 import type { Stats } from 'node:fs';
 import type {
   App as AppOriginal,
@@ -19,7 +18,6 @@ import {
 import { castTo } from '@mnaoumov/typescript-lib/object-utils';
 import { waitForAllAsyncOperations } from '@mnaoumov/typescript-test-toolkit/async-operation-tracking';
 import { strictProxy } from '@mnaoumov/typescript-test-toolkit/strict-proxy';
-import { FSWatcher } from 'chokidar';
 import { join } from 'node:path';
 import {
   App,
@@ -35,6 +33,10 @@ import {
   vi
 } from 'vitest';
 
+import type {
+  VaultWatcherEvent,
+  WatchVaultParams
+} from './desktop-vault-watcher.ts';
 import type { PluginSettingsComponent } from './plugin-settings-component.ts';
 
 const STRICT_PROXY_TARGET_SYMBOL = Symbol.for('strictProxyTarget');
@@ -96,9 +98,13 @@ interface Stamp {
   readonly size: number;
 }
 
+interface StartedWatch {
+  readonly params: WatchVaultParams;
+  readonly watcher: WatcherMock;
+}
+
 interface TestAdapter {
-  // eslint-disable-next-line typescript-dev-toolkit/readonly-interface-members -- The ignored-path test changes the vault root.
-  basePath: string;
+  readonly basePath: string;
   readonly files: Record<string, FileEntry>;
   // eslint-disable-next-line typescript-dev-toolkit/readonly-interface-members -- The startup test replaces path resolution for decomposed names.
   getFullPath: (path: string) => string;
@@ -115,23 +121,7 @@ interface TestSettings {
 /* eslint-enable typescript-dev-toolkit/readonly-interface-members -- The tests change the settings the component reads. */
 
 interface WatcherMock {
-  readonly add: (paths: string | string[]) => WatcherMock;
-  readonly close: () => Promise<void>;
-  readonly on: ($event: string, handler: (...$arguments: unknown[]) => void) => WatcherMock;
-}
-
-type WatcherOnCalls = [string, (...$arguments: unknown[]) => void][];
-
-interface WatcherOnMock {
-  readonly mock: WatcherOnMockData;
-}
-
-interface WatcherOnMockData {
-  readonly calls: WatcherOnCalls;
-}
-
-interface WatchOptions {
-  readonly ignored: (path: string) => boolean;
+  readonly close: Mock<() => Promise<void>>;
 }
 
 // --- Hoisted shared state ---
@@ -163,21 +153,13 @@ const hoisted = vi.hoisted(() => {
     doesNativeWatcherSeeNewEntries: vi.fn((_parentPath: string): Promise<boolean> => Promise.resolve(true)),
     pathInoMapStub,
     settings,
-    stat: vi.fn<(path: string) => Promise<Partial<Pick<Stats, 'mtimeMs' | 'size'>> & Pick<Stats, 'birthtimeMs' | 'ino'>>>(() => Promise.resolve({ birthtimeMs: 0, ino: ROOT_INO }))
+    stat: vi.fn<(path: string) => Promise<Partial<Pick<Stats, 'mtimeMs' | 'size'>> & Pick<Stats, 'birthtimeMs' | 'ino'>>>(() => Promise.resolve({ birthtimeMs: 0, ino: ROOT_INO })),
+    watchers: [] as StartedWatch[],
+    watchVault: vi.fn()
   };
 });
 
 // --- Allowed mocks: non obsidian-lib / non test-mocks modules ---
-
-vi.mock('chokidar', () => ({
-  FSWatcher: vi.fn(
-    class MockFSWatcher implements WatcherMock {
-      public add = vi.fn((): WatcherMock => this);
-      public close = vi.fn((): Promise<void> => noopAsync());
-      public on = vi.fn((): WatcherMock => this);
-    }
-  )
-}));
 
 vi.mock('node:fs/promises', () => {
   const mock = { stat: hoisted.stat };
@@ -202,6 +184,10 @@ vi.mock('./desktop-folder-mtime-probe.ts', () => ({
 
 vi.mock('./desktop-native-watch-probe.ts', () => ({
   doesNativeWatcherSeeNewEntries: hoisted.doesNativeWatcherSeeNewEntries
+}));
+
+vi.mock('./desktop-vault-watcher.ts', () => ({
+  watchVault: hoisted.watchVault
 }));
 
 vi.mock('./path-ino-map.ts', () => ({
@@ -336,42 +322,30 @@ async function flush(): Promise<void> {
   await waitForAllAsyncOperations();
 }
 
-function getWatcher(): WatcherMock {
-  const instance = vi.mocked(FSWatcher).mock.instances.at(-1);
-  if (!instance) {
+function getLastWatch(): StartedWatch {
+  const last = hoisted.watchers.at(-1);
+  if (!last) {
     throw new Error('Watcher was not created.');
   }
-  return castTo<WatcherMock>(instance);
+  return last;
 }
 
-function getWatcherHandler($event: string): (...$arguments: unknown[]) => void {
-  const instances = vi.mocked(FSWatcher).mock.instances;
-  for (let index = instances.length - 1; index >= 0; index--) {
-    const watcher = castTo<WatcherMock>(instances[index]);
-    const onMock = castTo<WatcherOnMock>(watcher.on);
-    const call = onMock.mock.calls.find((c) => c[0] === $event);
-    if (call) {
-      return call[1];
-    }
-  }
-  throw new Error(`Watcher handler for '${$event}' was not registered.`);
+function getWatcher(): WatcherMock {
+  return getLastWatch().watcher;
 }
 
-function getWatchOptions(): WatchOptions {
-  const calls = vi.mocked(FSWatcher).mock.calls;
-  const lastCall = calls.at(-1);
-  if (!lastCall) {
-    throw new Error('FSWatcher was not constructed.');
+function getWatcherHandler(handlerName: 'all' | 'error'): (...$arguments: unknown[]) => void {
+  const { params } = getLastWatch();
+  if (handlerName === 'error') {
+    return params.onError;
   }
-  return castTo<WatchOptions>(lastCall[0]);
+  return ($event: unknown, path: unknown, stats?: unknown): void => {
+    params.onEvent(castTo<VaultWatcherEvent>(stats === undefined ? { event: $event, path } : { event: $event, path, stats }));
+  };
 }
 
-function getWatchScheduler(): Scheduler {
-  const lastCall = vi.mocked(FSWatcher).mock.calls.at(-1);
-  if (!lastCall?.[1]) {
-    throw new Error('FSWatcher was constructed without a scheduler.');
-  }
-  return lastCall[1];
+function getWatchOptions(): WatchVaultParams['options'] {
+  return getLastWatch().params.options;
 }
 
 function seedOnRawTarget(strictProxiedObject: object, key: string, value: unknown): void {
@@ -393,6 +367,12 @@ async function triggerLayoutReady(): Promise<void> {
 describe('ExternalRenameHandlerComponent', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    hoisted.watchers.length = 0;
+    hoisted.watchVault.mockImplementation((params: WatchVaultParams) => {
+      const watcher: WatcherMock = { close: vi.fn(noopAsync) };
+      hoisted.watchers.push({ params, watcher });
+      return Promise.resolve(watcher);
+    });
     hoisted.pathInoMapStub.getBirthtime.mockReturnValue(null);
     hoisted.capturedLoadSettingsHandlers.length = 0;
     hoisted.capturedSaveSettingsHandlers.length = 0;
@@ -442,7 +422,7 @@ describe('ExternalRenameHandlerComponent', () => {
       });
       const component = createComponent();
       await castTo<ComponentPrivate>(component).onLayoutReady();
-      expect(FSWatcher).not.toHaveBeenCalled();
+      expect(hoisted.watchVault).not.toHaveBeenCalled();
     });
 
     it('should initialize the path/ino map', async () => {
@@ -536,7 +516,7 @@ describe('ExternalRenameHandlerComponent', () => {
     // while the patch still suppressed Obsidian's own notifications, and every external change was silently dropped.
     it('should start the watcher without waiting for a settings event', async () => {
       await createReadyComponent();
-      expect(FSWatcher).toHaveBeenCalled();
+      expect(hoisted.watchVault).toHaveBeenCalled();
     });
 
     it('should register the settings event handlers so later settings changes re-register the watcher', async () => {
@@ -913,6 +893,26 @@ describe('ExternalRenameHandlerComponent', () => {
       expect(hoisted.pathInoMapStub.deletePath).toHaveBeenCalledWith('deleted-dir');
     });
 
+    // A top-level folder has a watch of its own that is dropped when the folder goes, so nothing else reports its entries.
+    it('should report every mapped entry below a removed top-level folder, the deepest first', async () => {
+      await setup();
+      hoisted.settings.deletionRenameDetectionTimeoutInMilliseconds = 0;
+      const inos = new Map<string, number>([['Top', 1], ['Top/a.md', 2], ['Top/sub', 3], ['Top/sub/b.md', 4], ['Topper.md', 5]]);
+      hoisted.pathInoMapStub.getPaths.mockReturnValue([...inos.keys()]);
+      hoisted.pathInoMapStub.getIno.mockImplementation((path: string) => inos.get(path) ?? null);
+      hoisted.pathInoMapStub.getPath.mockImplementation((ino: number) => [...inos].find(([, value]) => value === ino)?.[0] ?? null);
+      getWatcherHandler('all')('unlinkDir', 'Top');
+      expect(hoisted.pathInoMapStub.deletePath.mock.calls.map(([path]) => path)).toEqual(['Top/sub/b.md', 'Top/a.md', 'Top/sub', 'Top']);
+    });
+
+    it('should leave the entries below a removed nested folder to the watcher', async () => {
+      await setup();
+      hoisted.settings.deletionRenameDetectionTimeoutInMilliseconds = 0;
+      hoisted.pathInoMapStub.getPaths.mockClear();
+      getWatcherHandler('all')('unlinkDir', 'Top/sub');
+      expect(hoisted.pathInoMapStub.getPaths).not.toHaveBeenCalled();
+    });
+
     it('should delete immediately on unlink when the timeout is zero', async () => {
       await setup();
       hoisted.settings.deletionRenameDetectionTimeoutInMilliseconds = 0;
@@ -1016,26 +1016,22 @@ describe('ExternalRenameHandlerComponent', () => {
   describe('registerWatcher', () => {
     it('should create the watcher with the expected options', async () => {
       await createReadyComponent();
-      expect(FSWatcher).toHaveBeenCalledWith(
-        expect.objectContaining({
-          alwaysStat: true,
-          atomic: true,
-          backend: 'polling',
-          cwd: '/test-vault',
-          ignoreInitial: true,
-          persistent: false,
-          pollingBinaryInterval: 2000,
-          pollingInterval: 2000
-        }),
-        expect.anything()
-      );
-      expect(getWatcher().add).toHaveBeenCalledWith('.');
+      expect(hoisted.watchVault).toHaveBeenCalledWith(expect.objectContaining({ basePath: '/test-vault' }));
+      expect(getWatchOptions()).toEqual({
+        alwaysStat: true,
+        atomic: true,
+        backend: 'polling',
+        ignoreInitial: true,
+        persistent: false,
+        pollingBinaryInterval: 2000,
+        pollingInterval: 2000
+      });
     });
 
     it('should use the native backend when polling is disabled', async () => {
       hoisted.settings.pollingIntervalInMilliseconds = 0;
       await createReadyComponent();
-      expect(FSWatcher).toHaveBeenCalledWith(expect.objectContaining({ backend: 'auto' }), expect.anything());
+      expect(getWatchOptions()).toEqual(expect.objectContaining({ backend: 'auto' }));
       // `chokidar` 6 throws on a polling interval of 0 whatever the backend.
       expect(getWatchOptions()).not.toHaveProperty('pollingInterval');
       expect(getWatchOptions()).not.toHaveProperty('pollingBinaryInterval');
@@ -1122,50 +1118,32 @@ describe('ExternalRenameHandlerComponent', () => {
       abortController.abort();
       resolveProbe(true);
       await flush();
-      expect(FSWatcher).not.toHaveBeenCalled();
+      expect(hoisted.watchVault).not.toHaveBeenCalled();
       component.unload();
     });
 
-    // `chokidar` 6 arms its timers with the DOM `setTimeout` unless handed a scheduler, and then fails on `unref()`.
-    it('should hand the watcher a scheduler whose timers can be unreferenced and cleared', async () => {
-      await createReadyComponent();
-      const scheduler = getWatchScheduler();
-      const callback = vi.fn();
-      const timer = scheduler.setTimeout(callback, 0);
-      expect(timer.unref()).toBe(timer);
-      expect(timer.ref()).toBe(timer);
-      scheduler.clearTimeout(timer);
-      scheduler.clearTimeout(undefined);
-      await sleep(10);
-      expect(callback).not.toHaveBeenCalled();
-      expect(scheduler.now()).toBeGreaterThan(0);
+    it('should close a watcher that finished starting after unloading began', async () => {
+      const component = createComponent();
+      hoisted.watchVault.mockImplementationOnce((params: WatchVaultParams) => {
+        const watcher: WatcherMock = { close: vi.fn(noopAsync) };
+        hoisted.watchers.push({ params, watcher });
+        abortController.abort();
+        return Promise.resolve(watcher);
+      });
+      component.load();
+      await triggerLayoutReady();
+      expect(getWatcher().close).toHaveBeenCalled();
+      component.unload();
     });
 
-    it('should treat an empty path as the root (not ignored)', async () => {
+    it('should replace the watcher one call after the other when two settings events overlap', async () => {
       await createReadyComponent();
-      expect(getWatchOptions().ignored('')).toBe(false);
-    });
-
-    // `chokidar` 6 hands `ignored` absolute paths.
-    it('should judge an absolute path by its part inside the vault', async () => {
-      await createReadyComponent();
-      const { ignored } = getWatchOptions();
-      expect(ignored('/test-vault')).toBe(false);
-      expect(ignored('/test-vault/note.md')).toBe(false);
-      expect(ignored('/test-vault/.hidden-folder/config')).toBe(true);
-    });
-
-    it('should not ignore the vault for a dot folder above it', async () => {
-      adapter.basePath = '/.vaults/test-vault';
-      await createReadyComponent();
-      const { ignored } = getWatchOptions();
-      expect(ignored('/.vaults/test-vault/note.md')).toBe(false);
-      expect(ignored('/.vaults')).toBe(false);
-    });
-
-    it('should treat a dot path as ignored', async () => {
-      await createReadyComponent();
-      expect(getWatchOptions().ignored('.hidden-folder/config')).toBe(true);
+      await Promise.all([hoisted.capturedLoadSettingsHandlers[0]?.(), hoisted.capturedSaveSettingsHandlers[0]?.()]);
+      const [first, second, third] = hoisted.watchers;
+      expect(hoisted.watchers).toHaveLength(3);
+      expect(first?.watcher.close).toHaveBeenCalledOnce();
+      expect(second?.watcher.close).toHaveBeenCalledOnce();
+      expect(third?.watcher.close).not.toHaveBeenCalled();
     });
 
     it('should register a cleanup that closes the watcher on the first call', async () => {

@@ -32,7 +32,7 @@ const REPLACED_CONTENT = 'content replaced by a save that swapped a new copy in'
 
 interface ComponentTreeNode {
   readonly _children?: ComponentTreeNode[];
-  readonly watcher?: null | WatcherSlice;
+  readonly watcher?: null | VaultWatcherSlice;
 }
 
 interface RenameRecord {
@@ -52,6 +52,12 @@ interface SyncStandInWindow {
   syncStandInRenameCount?: number;
   // eslint-disable-next-line typescript-dev-toolkit/readonly-interface-members -- The stand-in is installed and torn down from inside the app.
   syncStandInRestore?: () => void;
+}
+
+// The vault watcher keeps one `chokidar` watcher for the root alone and one per top-level folder.
+interface VaultWatcherSlice {
+  readonly folderWatchers: Map<string, WatcherSlice>;
+  readonly rootWatcher: WatcherSlice;
 }
 
 interface WatcherSlice {
@@ -152,7 +158,8 @@ async function waitForWatcherReady(): Promise<void> {
   await evalInObsidian({
     async callback({ app, lib: { waitUntil }, pluginId, WAIT_TIMEOUT_IN_MILLISECONDS: timeoutInMilliseconds }) {
       function hasReadyWatcher(node: ComponentTreeNode | undefined): boolean {
-        return node?.watcher?.readyEmitted === true || (node?._children ?? []).some((child) => hasReadyWatcher(child));
+        const watcher = node?.watcher;
+        return watcher ? [watcher.rootWatcher, ...watcher.folderWatchers.values()].every((chokidarWatcher) => chokidarWatcher.readyEmitted) : (node?._children ?? []).some((child) => hasReadyWatcher(child));
       }
 
       await waitUntil({
