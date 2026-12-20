@@ -47,12 +47,14 @@ const BACKENDS = [
   { backend: 'auto', pollingMode: DEFAULT_POLLING_MODE }
 ] as const;
 
-// The slices of the plugin's component tree the backend switch reads: the settings component and the handler's `chokidar` watcher.
+// The slices of the plugin's component tree the tests read: the settings component and the handler's vault watcher.
 interface ComponentTreeNode {
   readonly _children?: ComponentTreeNode[];
   readonly editAndSave?: (editor: (settings: PollingSettings) => void) => Promise<void>;
+  // eslint-disable-next-line typescript-dev-toolkit/readonly-interface-members -- The raw event probe keeps its record on the handler component.
+  externalChangeDetectionRawEvents?: RawEventRecord[];
   readonly settings?: Partial<PollingSettings>;
-  readonly watcher?: null | WatcherSlice;
+  readonly watcher?: null | VaultWatcherSlice;
 }
 
 interface PollingSettings {
@@ -60,11 +62,22 @@ interface PollingSettings {
   pollingMode: string;
 }
 
+interface RawEventRecord {
+  readonly path: null | string | undefined;
+}
+
+// The vault watcher keeps one `chokidar` watcher for the root alone and one per top-level folder.
+interface VaultWatcherSlice {
+  readonly folderWatchers: Map<string, WatcherSlice>;
+  readonly rootWatcher: WatcherSlice;
+}
+
 interface WatcherOptionsSlice {
   readonly backend: string;
 }
 
 interface WatcherSlice {
+  readonly on: ($event: 'raw', listener: (rawEvent: string, path: null | string | undefined) => void) => void;
   readonly options: WatcherOptionsSlice;
   readonly readyEmitted: boolean;
 }
@@ -121,7 +134,14 @@ async function setPollingMode(pollingMode: string, expectedBackend: string): Pro
       const handlerComponent = findNode((node) => node.watcher !== undefined);
       await waitUntil({
         message: `The watcher never became ready on the ${backend} backend`,
-        predicate: () => handlerComponent.watcher?.options.backend === backend && handlerComponent.watcher.readyEmitted,
+        predicate: () => {
+          const { watcher } = handlerComponent;
+          if (!watcher) {
+            return false;
+          }
+          const watchers = [watcher.rootWatcher, ...watcher.folderWatchers.values()];
+          return watchers.every((chokidarWatcher) => chokidarWatcher.options.backend === backend && chokidarWatcher.readyEmitted);
+        },
         timeoutInMilliseconds
       });
     },
@@ -223,6 +243,67 @@ async function waitForVaultToSeeAll(paths: readonly string[], shouldExist: boole
       shouldExist,
       WAIT_TIMEOUT_IN_MILLISECONDS
     },
+    vaultPath: getTemporaryVault().path
+  });
+}
+
+/*
+ * More files than the 1,024 triggers `chokidar` 6 buffers, written as fast as the test process can. On a recursive
+ * `fs.watch` over the vault root such a burst under `.git` reached the watcher, and on NTFS it overflowed into a
+ * change with no file name, which made `chokidar` walk the whole vault again.
+ */
+const DOT_FOLDER_BURST_FILE_COUNT = 1500;
+const DOT_FOLDER_BURST_PATH = '.git/objects';
+// Long enough for any event of the burst to have arrived, under one poll of the default interval.
+const DOT_FOLDER_BURST_SETTLE_IN_MILLISECONDS = 3000;
+
+const TOP_LEVEL_FOLDER_PATH = 'external-change-detection-top';
+const RENAMED_TOP_LEVEL_FOLDER_PATH = 'external-change-detection-top-renamed';
+
+async function readRawEvents(): Promise<RawEventRecord[]> {
+  return await evalInObsidian({
+    callback({ app, pluginId }) {
+      const queue: ComponentTreeNode[] = [app.plugins.getPlugin(pluginId) as ComponentTreeNode];
+      for (let node = queue.shift(); node; node = queue.shift()) {
+        if (node.externalChangeDetectionRawEvents) {
+          const events = node.externalChangeDetectionRawEvents;
+          delete node.externalChangeDetectionRawEvents;
+          return events;
+        }
+        queue.push(...(node._children ?? []));
+      }
+      throw new Error('No raw events were being recorded.');
+    },
+    input: { pluginId: PLUGIN_ID },
+    vaultPath: getTemporaryVault().path
+  });
+}
+
+async function startRecordingRawEvents(): Promise<void> {
+  await evalInObsidian({
+    callback({ app, pluginId }) {
+      const queue: ComponentTreeNode[] = [app.plugins.getPlugin(pluginId) as ComponentTreeNode];
+      let handlerComponent: ComponentTreeNode | undefined;
+      for (let node = queue.shift(); node; node = queue.shift()) {
+        if (node.watcher !== undefined) {
+          handlerComponent = node;
+          break;
+        }
+        queue.push(...(node._children ?? []));
+      }
+      const watcher = handlerComponent?.watcher;
+      if (!handlerComponent || !watcher) {
+        throw new Error('The vault watcher was not found.');
+      }
+      const events: RawEventRecord[] = [];
+      handlerComponent.externalChangeDetectionRawEvents = events;
+      for (const chokidarWatcher of [watcher.rootWatcher, ...watcher.folderWatchers.values()]) {
+        chokidarWatcher.on('raw', (_rawEvent, path) => {
+          events.push({ path });
+        });
+      }
+    },
+    input: { pluginId: PLUGIN_ID },
     vaultPath: getTemporaryVault().path
   });
 }
@@ -332,6 +413,59 @@ describe.each(BACKENDS)('External change detection on the $backend backend', ({ 
     } finally {
       await rm(getFullPath(BURST_FOLDER_PATH), { force: true, recursive: true });
       await waitForVaultToSee(BURST_FOLDER_PATH, false);
+    }
+  });
+
+  // Nothing watches a dot folder any more, so a burst under `.git` never reaches a watcher, let alone overflows one. The
+  // folders exist first, as in a real vault: the root watch does report its own entries, `.git` among them, being
+  // created or deleted.
+  it('should not hear a burst of writes under .git', async () => {
+    await mkdir(getFullPath(DOT_FOLDER_BURST_PATH), { recursive: true });
+    let events: RawEventRecord[];
+    try {
+      await startRecordingRawEvents();
+      for (let index = 0; index < DOT_FOLDER_BURST_FILE_COUNT; index++) {
+        const folderPath = getFullPath(`${DOT_FOLDER_BURST_PATH}/${String(index % 256).padStart(2, '0')}`);
+        await mkdir(folderPath, { recursive: true });
+        await writeFile(join(folderPath, `object-${String(index)}`), INITIAL_CONTENT, 'utf-8');
+      }
+      await new Promise((resolve) => {
+        setTimeout(resolve, DOT_FOLDER_BURST_SETTLE_IN_MILLISECONDS);
+      });
+      events = await readRawEvents();
+    } finally {
+      await rm(getFullPath('.git'), { force: true, recursive: true });
+    }
+    expect(events.filter(({ path }) => !path)).toEqual([]);
+    expect(events.filter(({ path }) => path?.startsWith('.git') === true)).toEqual([]);
+  });
+
+  // A top-level folder has a watcher of its own, so its rename hands its notes to a new watcher.
+  it('should reflect an externally renamed top-level folder, and a later rename inside it', async () => {
+    const notePath = `${TOP_LEVEL_FOLDER_PATH}/${CREATED_NOTE_PATH}`;
+    const movedNotePath = `${RENAMED_TOP_LEVEL_FOLDER_PATH}/${CREATED_NOTE_PATH}`;
+    const renamedNotePath = `${RENAMED_TOP_LEVEL_FOLDER_PATH}/${RENAMED_NOTE_PATH}`;
+    try {
+      await mkdir(getFullPath(TOP_LEVEL_FOLDER_PATH), { recursive: true });
+      await writeExternally(notePath, INITIAL_CONTENT);
+      await waitForVaultToSee(notePath, true);
+      await openInNewLeaf(notePath);
+
+      await rename(getFullPath(TOP_LEVEL_FOLDER_PATH), getFullPath(RENAMED_TOP_LEVEL_FOLDER_PATH));
+
+      await waitForVaultToSee(movedNotePath, true);
+      await waitForVaultToSee(TOP_LEVEL_FOLDER_PATH, false);
+      await waitForOpenLeafToShow(movedNotePath);
+
+      await rename(getFullPath(movedNotePath), getFullPath(renamedNotePath));
+
+      await waitForVaultToSee(renamedNotePath, true);
+      await waitForOpenLeafToShow(renamedNotePath);
+    } finally {
+      await rm(getFullPath(TOP_LEVEL_FOLDER_PATH), { force: true, recursive: true });
+      await rm(getFullPath(RENAMED_TOP_LEVEL_FOLDER_PATH), { force: true, recursive: true });
+      await waitForVaultToSee(TOP_LEVEL_FOLDER_PATH, false);
+      await waitForVaultToSee(RENAMED_TOP_LEVEL_FOLDER_PATH, false);
     }
   });
 
