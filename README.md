@@ -2,7 +2,7 @@
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?logo=buy-me-a-coffee&logoColor=black)](https://www.buymeacoffee.com/mnaoumov) [![GitHub release](https://img.shields.io/github/v/release/mnaoumov/obsidian-external-rename-handler)](https://github.com/mnaoumov/obsidian-external-rename-handler/releases) [![Obsidian downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fobsidianmd%2Fobsidian-releases%2Fmaster%2Fcommunity-plugin-stats.json&query=%24%5B%27external-rename-handler%27%5D.downloads&label=Obsidian%20downloads)](https://community.obsidian.md/plugins/external-rename-handler) [![Minimum Obsidian version](https://img.shields.io/github/manifest-json/minAppVersion/mnaoumov/obsidian-external-rename-handler?label=Obsidian)](https://github.com/mnaoumov/obsidian-external-rename-handler/blob/main/manifest.json) [![Coverage: 100%](https://img.shields.io/badge/coverage-100%25-brightgreen)](https://github.com/mnaoumov/obsidian-external-rename-handler)
 
-Recognizes a rename made outside Obsidian, in a file manager, a script or a sync client, and reports it to Obsidian as a rename instead of a delete followed by a create.
+Recognizes a rename made outside the app, in a file manager, a script or a sync client, and reports it as a rename instead of a delete followed by a create.
 
 <!-- markdownlint-disable MD033 -->
 
