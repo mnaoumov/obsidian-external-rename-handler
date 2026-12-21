@@ -1,7 +1,6 @@
 {
   "name": "external-rename-handler",
   "version": "4.2.0",
-  "description": "Handles renames made outside of Obsidian",
   "keywords": [],
   "homepage": "https://mnaoumov.dev/obsidian-external-rename-handler/",
   "bugs": "https://github.com/mnaoumov/obsidian-external-rename-handler/issues",
