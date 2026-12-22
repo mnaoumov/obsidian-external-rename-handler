@@ -33,7 +33,7 @@ This release has 1 improvement and 3 documentation changes. 7 maintenance commit
 
 - refresh the README See also section
 - use the Obsidian downloads and minimum Obsidian version badges in the README
-- community.obsidian.md links lead to broken docu (#8)
+- community.obsidian.md links lead to broken docu ([#8](https://github.com/mnaoumov/obsidian-external-rename-handler/issues/8))
 
 ## 4.1.3
 
@@ -225,7 +225,7 @@ This release has 1 fix.
 
 ### Fixed
 
-- \[BUG\] 3.1.1: all external file changes stop reaching the UI, not just renames (#7)
+- \[BUG\] 3.1.1: all external file changes stop reaching the UI, not just renames ([#7](https://github.com/mnaoumov/obsidian-external-rename-handler/issues/7))
 
 ## 3.1.1
 
