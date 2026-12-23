@@ -17,6 +17,7 @@
     "dasharray",
     "debouncer",
     "dettle",
+    "domutils",
     "dprint",
     "edgedriver",
     "esbuild",
@@ -54,6 +55,9 @@
     "unvalidated",
     "vfat",
     "wdio"
+  ],
+  "ignoreRegExpList": [
+    "/GHSA(-[0-9a-z]{4}){3}/g"
   ],
   "ignoreWords": [
     "docu"
