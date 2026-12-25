@@ -164,7 +164,7 @@ async function waitForAppendedContentOfCreatedNote(): Promise<string> {
         // which only the watcher's event updates.
         predicate: async () => {
           const file = app.vault.getFileByPath(notePath);
-          return file !== null && file.stat.size === new TextEncoder().encode(content).length && (await app.vault.read(file)) === content;
+          return file?.stat.size === new TextEncoder().encode(content).length && (await app.vault.read(file)) === content;
         },
         timeoutInMilliseconds
       });
