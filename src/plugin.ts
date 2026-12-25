@@ -1,4 +1,3 @@
-import { OpenBugReportCommandHandler } from '@mnaoumov/obsidian-lib/command-handlers/open-bug-report-command-handler';
 import { OpenDemoVaultCommandHandler } from '@mnaoumov/obsidian-lib/command-handlers/open-demo-vault-command-handler';
 import { PluginSettingsTabComponent } from '@mnaoumov/obsidian-lib/components/plugin-settings-tab-component';
 import { PluginSuggestionComponent } from '@mnaoumov/obsidian-lib/components/plugin-suggestion-component';
@@ -19,7 +18,13 @@ import { ExternalRenameHandlerComponent } from './desktop-external-rename-handle
 import { PluginSettingsComponent } from './plugin-settings-component.ts';
 import { PluginSettingsTab } from './plugin-settings-tab.ts';
 
+const GITHUB_REPO = 'mnaoumov/obsidian-external-rename-handler';
+
 export class Plugin extends PluginBase {
+  protected override getGitHubRepo(): string {
+    return GITHUB_REPO;
+  }
+
   protected override async onloadImpl(): Promise<void> {
     const pluginSettingsComponent = this.addChild(
       new PluginSettingsComponent({
@@ -56,7 +61,8 @@ export class Plugin extends PluginBase {
 
     this.addChild(
       new PluginSettingsTabComponent({
-        gitHubRepo: 'mnaoumov/obsidian-external-rename-handler',
+        commandHandlerComponent: this.commandHandlerComponent,
+        gitHubRepo: GITHUB_REPO,
         plugin: this,
         pluginSettingsTab
       })
@@ -98,11 +104,6 @@ export class Plugin extends PluginBase {
     );
 
     await this.commandHandlerComponent.registerCommandHandlers(() => [
-      new OpenBugReportCommandHandler({
-        app: this.app,
-        gitHubRepo: 'mnaoumov/obsidian-external-rename-handler',
-        pluginId: this.manifest.id
-      }),
       new OpenDemoVaultCommandHandler({
         app: this.app,
         pluginId: this.manifest.id,

@@ -247,16 +247,13 @@ describe('Plugin', () => {
       expect(castTo<SettingTabsHolder>(plugin).settingTabs__).toHaveLength(1);
     });
 
-    it('should register the report bug and open demo vault commands via their command handlers', async () => {
+    it('should register the community and demo vault commands', async () => {
       const plugin = new Plugin(app, manifest);
       const addCommandSpy = vi.spyOn(plugin, 'addCommand');
       await plugin.onload();
-      expect(addCommandSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'report-bug' })
-      );
-      expect(addCommandSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'open-demo-vault' })
-      );
+      const commandIds = addCommandSpy.mock.calls.map(([command]) => command.id);
+      expect(commandIds).toEqual(expect.arrayContaining(['report-bug', 'request-feature', 'start-discussion', 'open-demo-vault']));
+      expect(commandIds.filter((id) => id === 'report-bug')).toHaveLength(1);
     });
 
     // The throw still rejects `onload()`, so Obsidian still marks the plugin failed. What changed is its
