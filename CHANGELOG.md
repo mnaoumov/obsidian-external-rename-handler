@@ -1,5 +1,27 @@
 # CHANGELOG
 
+## 4.3.0
+
+This release has 1 new feature, 2 fixes, 1 improvement and 2 documentation changes. 4 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
+
+### New
+
+- **commands:** add `Request a feature` and `Start a discussion`
+
+### Fixed
+
+- **settings:** never save the defaults over settings that could not be read
+- **manifest:** give manifest.json and the README one description
+
+### Improved
+
+- stop dot-folder bursts from making the watcher rescan the whole vault
+
+### Documentation
+
+- **demo-vault:** leave the start-note welcome out of the docs site
+- **changelog:** link issue references
+
 ## 4.2.0
 
 This release has 1 new feature, 2 fixes and 5 documentation changes. 7 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.

@@ -1,11 +1,11 @@
 {
   "id": "external-rename-handler",
   "name": "External Rename Handler",
-  "version": "4.2.0",
+  "version": "4.3.0",
   "description": "Recognizes a rename made outside the app, in a file manager, a script or a sync client, and reports it as a rename instead of a delete followed by a create.",
   "author": "mnaoumov",
   "authorUrl": "https://github.com/mnaoumov/",
   "isDesktopOnly": true,
-  "minAppVersion": "1.15.1",
+  "minAppVersion": "1.16.2",
   "fundingUrl": "https://www.buymeacoffee.com/mnaoumov"
 }
