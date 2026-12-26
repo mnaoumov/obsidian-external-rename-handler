@@ -16,6 +16,7 @@ import {
   noopAsync
 } from '@mnaoumov/typescript-lib/function';
 import { castTo } from '@mnaoumov/typescript-lib/object-utils';
+import { resolveValue } from '@mnaoumov/typescript-lib/value-provider';
 import { waitForAllAsyncOperations } from '@mnaoumov/typescript-test-toolkit/async-operation-tracking';
 import { strictProxy } from '@mnaoumov/typescript-test-toolkit/strict-proxy';
 import { join } from 'node:path';
@@ -219,11 +220,19 @@ let app: AppOriginal;
 let adapter: TestAdapter;
 let originalOnFileChangeSpy: Mock<(path: null | string) => void>;
 let capturedLayoutReadyCallback: (() => void) | undefined;
+let isLayoutReady = false;
+let showNoticeAfterDelayMock: Mock<PluginNoticeComponent['showNoticeAfterDelay']>;
 let onChangeMock: ReturnType<typeof vi.fn>;
 let triggerMock: ReturnType<typeof vi.fn>;
 let showNoticeMock: Mock<PluginNoticeComponent['showNotice']>;
 let loadedFiles: TAbstractFile[];
 let abortController: AbortController;
+
+// The component's progress loops start delayed notices too, so the indexing one is told apart by its text.
+async function countIndexingNotices(): Promise<number> {
+  const contents = await Promise.all(showNoticeAfterDelayMock.mock.calls.map(([params]) => resolveValue(params.content, {})));
+  return contents.filter((content) => content === 'Waiting for Obsidian indexing to finish...').length;
+}
 
 function createAdapter(): TestAdapter {
   originalOnFileChangeSpy = vi.fn();
@@ -239,6 +248,11 @@ function createApp(): AppOriginal {
   adapter = createAdapter();
   const appMock = App.createConfigured__({ adapter: castTo<FileSystemAdapterOriginal>(adapter) });
   appMock.workspace.onLayoutReady = vi.fn((callback: () => void) => {
+    // As in Obsidian, a callback added once the layout is ready runs at once.
+    if (isLayoutReady) {
+      callback();
+      return;
+    }
     capturedLayoutReadyCallback = callback;
   });
   const newApp = appMock.asOriginalType__();
@@ -282,15 +296,16 @@ function createComponent(): ExternalRenameHandlerComponent {
   });
 
   showNoticeMock = vi.fn<PluginNoticeComponent['showNotice']>();
+  showNoticeAfterDelayMock = vi.fn<PluginNoticeComponent['showNoticeAfterDelay']>(() =>
+    strictProxy<PluginNoticeComponentDelayedNotice>({
+      dispose: vi.fn(),
+      setContent: vi.fn(),
+      [Symbol.dispose]: vi.fn()
+    })
+  );
   const pluginNoticeComponent = strictProxy<PluginNoticeComponent>({
     showNotice: showNoticeMock,
-    showNoticeAfterDelay: vi.fn(() =>
-      strictProxy<PluginNoticeComponentDelayedNotice>({
-        dispose: vi.fn(),
-        setContent: vi.fn(),
-        [Symbol.dispose]: vi.fn()
-      })
-    )
+    showNoticeAfterDelay: showNoticeAfterDelayMock
   });
 
   return new ExternalRenameHandlerComponent({
@@ -358,7 +373,10 @@ async function triggerLayoutReady(): Promise<void> {
     throw new Error('Layout-ready callback was not captured.');
   }
   // LayoutReadyComponent.onload registers this callback; it schedules a setTimeout(0) that invokes onLayoutReady.
+  isLayoutReady = true;
   capturedLayoutReadyCallback();
+  await flush();
+  // The offline renames wait in a child component, which starts with a `setTimeout(0)` of its own.
   await flush();
 }
 
@@ -389,6 +407,7 @@ describe('ExternalRenameHandlerComponent', () => {
     hoisted.settings.pollingMode = PollingMode.Always;
     hoisted.settings.shouldDetectOfflineRenames = true;
     capturedLayoutReadyCallback = undefined;
+    isLayoutReady = false;
     loadedFiles = [];
     app = createApp();
   });
@@ -576,14 +595,38 @@ describe('ExternalRenameHandlerComponent', () => {
       );
       const component = createComponent();
       component.load();
+      isLayoutReady = true;
       capturedLayoutReadyCallback?.();
       // Not `flush()`: the layout-ready work is parked on the cache on purpose, so waiting for it would never end.
       await sleep(50);
       expect(markCacheClean).toBeDefined();
       expect(triggerMock).not.toHaveBeenCalled();
+      expect(await countIndexingNotices()).toBe(1);
       markCacheClean?.();
       await flush();
       expect(triggerMock).toHaveBeenCalledWith('rename', file, 'old.md');
+    });
+
+    it('should show no indexing notice when no file was renamed while Obsidian was closed', async () => {
+      loadedFiles = [castTo<TAbstractFile>({ path: 'new.md' })];
+      await createReadyComponent();
+      expect(await countIndexingNotices()).toBe(0);
+    });
+
+    it('should not wait for the cache when unloading started before the renames could be reported', async () => {
+      loadedFiles = [castTo<TAbstractFile>({ path: 'new.md' })];
+      seedRename('old.md');
+      const component = createComponent();
+      hoisted.watchVault.mockImplementationOnce((params: WatchVaultParams) => {
+        const watcher: WatcherMock = { close: vi.fn(noopAsync) };
+        hoisted.watchers.push({ params, watcher });
+        abortController.abort();
+        return Promise.resolve(watcher);
+      });
+      component.load();
+      await triggerLayoutReady();
+      expect(await countIndexingNotices()).toBe(0);
+      expect(triggerMock).not.toHaveBeenCalled();
     });
 
     // Ext4 hands a freed inode to the next new file, so a deleted note and an unrelated new one share it.
