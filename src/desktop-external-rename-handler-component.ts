@@ -12,8 +12,8 @@ import type {
 
 import { registerAsyncEvent } from '@mnaoumov/obsidian-lib/components/async-events-component';
 import { LayoutReadyComponent } from '@mnaoumov/obsidian-lib/components/layout-ready-component';
+import { CallbackMetadataCacheReadyComponent } from '@mnaoumov/obsidian-lib/components/metadata-cache-ready-component';
 import { loop } from '@mnaoumov/obsidian-lib/loop';
-import { ensureMetadataCacheReady } from '@mnaoumov/obsidian-lib/metadata-cache';
 import { convertAsyncToSync } from '@mnaoumov/typescript-lib/async';
 import { printError } from '@mnaoumov/typescript-lib/error';
 import {
@@ -200,7 +200,7 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
       })
     );
 
-    await this.reportOfflineRenames(offlineRenames);
+    this.reportOfflineRenamesOnceIndexed(offlineRenames);
   }
 
   private async canNativeWatcherSeeNewEntries(): Promise<boolean> {
@@ -449,17 +449,9 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
    * Reports the renames made while Obsidian was closed the way a live rename is reported: as a vault `rename` event fired
    * once the file is already at its new path, which is what the link handler, bookmarks and the recent files react to.
    *
-   * It waits for the metadata cache to be clean first. Obsidian's own startup pass drops the cache entry of every path that
-   * is gone, so by then nothing in the cache still describes the old path, and its `rename` handler has nothing to undo.
-   *
    * @param offlineRenames - The renames found while indexing the vault.
    */
-  private async reportOfflineRenames(offlineRenames: readonly OfflineRename[]): Promise<void> {
-    if (offlineRenames.length === 0 || !this.pluginSettingsComponent.settings.shouldDetectOfflineRenames) {
-      return;
-    }
-
-    await ensureMetadataCacheReady(this.app);
+  private reportOfflineRenames(offlineRenames: readonly OfflineRename[]): void {
     if (this.abortSignalComponent.abortSignal.aborted) {
       return;
     }
@@ -479,6 +471,28 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
         `Detected ${String(reportedCount)} ${reportedCount === 1 ? 'rename' : 'renames'} made while Obsidian was closed.`
       );
     }
+  }
+
+  /**
+   * Reports the offline renames once the metadata cache is clean. Obsidian's own startup pass drops the cache entry of every
+   * path that is gone, so by then nothing in the cache still describes the old path, and its `rename` handler has nothing to
+   * undo.
+   *
+   * With nothing to report it does not wait at all, so the indexing notice shows only when a rename is being held back.
+   *
+   * @param offlineRenames - The renames found while indexing the vault.
+   */
+  private reportOfflineRenamesOnceIndexed(offlineRenames: readonly OfflineRename[]): void {
+    // A child added once unloading has started would never be unloaded itself.
+    if (this.isAborted() || offlineRenames.length === 0 || !this.pluginSettingsComponent.settings.shouldDetectOfflineRenames) {
+      return;
+    }
+
+    this.addChild(
+      new CallbackMetadataCacheReadyComponent(this.app, () => {
+        this.reportOfflineRenames(offlineRenames);
+      }, { pluginNoticeComponent: this.pluginNoticeComponent })
+    );
   }
 
   private scheduleDeletion(path: string, realPath: string): void {
