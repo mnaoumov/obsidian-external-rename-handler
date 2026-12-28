@@ -15,6 +15,7 @@ import { LayoutReadyComponent } from '@mnaoumov/obsidian-lib/components/layout-r
 import { CallbackMetadataCacheReadyComponent } from '@mnaoumov/obsidian-lib/components/metadata-cache-ready-component';
 import { loop } from '@mnaoumov/obsidian-lib/loop';
 import { convertAsyncToSync } from '@mnaoumov/typescript-lib/async';
+import { getDebugger } from '@mnaoumov/typescript-lib/debug';
 import { printError } from '@mnaoumov/typescript-lib/error';
 import {
   noop,
@@ -49,6 +50,9 @@ import { PollingMode } from './plugin-settings.ts';
 
 const NANOSECONDS_PER_MILLISECOND = 1_000_000;
 
+// Logs each file that vanished before the startup pass could `stat` it.
+const STARTUP_DEBUG_NAMESPACE = 'external-rename-handler:startup';
+
 interface ExternalRenameHandlerComponentConstructorParams {
   readonly abortSignalComponent: AbortSignalComponent;
   readonly app: App;
@@ -71,6 +75,23 @@ interface ExternalRenameHandlerComponentHandleRenameParams {
 
 type ExternalRenameHandlerComponentHandleWatcherEventParams = VaultWatcherEvent;
 
+interface ExternalRenameHandlerComponentIndexFileParams {
+  readonly file: TAbstractFile;
+  readonly isCached: boolean;
+  // The path the file object had when the startup pass listed the vault, or `undefined` for one Obsidian added later.
+  readonly listedPath: string | undefined;
+  readonly offlineRenames: OfflineRename[];
+}
+
+interface ExternalRenameHandlerComponentIndexFilesChangedDuringWalkParams {
+  // The files whose turn in the walk failed, which are reported already.
+  readonly failedFiles: ReadonlySet<TAbstractFile>;
+  // The files the walk listed, with the paths they had then.
+  readonly listedPaths: ReadonlyMap<TAbstractFile, string>;
+  // The renames found so far, to which the ones found here are added.
+  readonly offlineRenames: OfflineRename[];
+}
+
 interface OfflineRename {
   readonly file: TAbstractFile;
   readonly newPath: string;
@@ -83,6 +104,7 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
   private readonly abortSignalComponent: AbortSignalComponent;
   private canNativeWatcherSeeNewEntriesPromise?: Promise<boolean>;
   private canPollingSeeNewEntriesPromise?: Promise<boolean>;
+  private readonly debug = getDebugger(STARTUP_DEBUG_NAMESPACE);
   private readonly fileSystemAdapter: FileSystemAdapter;
 
   private pathInoMap = new PathInoMap();
@@ -130,52 +152,35 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
     const cachedPaths = new Set<string>(this.pathInoMap.getPaths());
     const offlineRenames: OfflineRename[] = [];
 
+    // eslint-disable-next-line obsidian-dev-toolkit/no-vault-walk-before-metadata-cache-ready -- The path-inode map must be current before the watcher starts, or an external rename during indexing is read as a delete plus a create; this walk stats paths only, never getFileCache().
+    const files = this.app.vault.getAllLoadedFiles();
+    const listedPaths = new Map<TAbstractFile, string>(files.map((file) => [file, file.path]));
+    const failedFiles = new Set<TAbstractFile>();
+
     await loop({
       abortSignal: this.abortSignalComponent.abortSignal,
       buildNoticeMessage: ({ item, iterationString }) => `Preparing files ${iterationString} - ${item.path}`,
-      // eslint-disable-next-line obsidian-dev-toolkit/no-vault-walk-before-metadata-cache-ready -- The path-inode map must be current before the watcher starts, or an external rename during indexing is read as a delete plus a create; this walk stats paths only, never getFileCache().
-      items: this.app.vault.getAllLoadedFiles(),
+      items: files,
       pluginNoticeComponent: this.pluginNoticeComponent,
       processItem: async (file) => {
-        const isCached = cachedPaths.delete(file.path);
-        if (isDotFile(file.path)) {
-          return;
-        }
-        if (isCached && this.isCachedEntryCurrent(file)) {
-          return;
-        }
-        // `getFullPath`, never `getFullRealPath`: `file.path` is normalized (NFC), and only `getFullPath` maps it back to
-        // the real on-disk name. A decomposed (NFD) name would otherwise point at a file that does not exist.
-        const stats = await stat(this.fileSystemAdapter.getFullPath(file.path));
-        if (!isCached) {
-          const oldPath = this.getOfflineRenameOldPath(file.path, stats);
-          if (oldPath !== null) {
-            offlineRenames.push({ file, newPath: file.path, oldPath });
-          }
-        }
-        this.pathInoMap.set({
-          birthtimeMs: toBirthtimeMs(stats),
-          ino: stats.ino,
-          path: file.path,
-          stamp: file instanceof TFile ? toFileStamp(stats) : undefined
-        });
+        // The loop reports a file whose turn fails, so the second look below leaves it out and it is not reported twice.
+        failedFiles.add(file);
+        await this.indexFile({ file, isCached: cachedPaths.has(file.path), listedPath: listedPaths.get(file), offlineRenames });
+        failedFiles.delete(file);
       },
       progressBarTitle: 'Initializing...',
       shouldShowProgressBar: true
     });
 
-    if (cachedPaths.size > 0) {
-      await loop({
-        abortSignal: this.abortSignalComponent.abortSignal,
-        buildNoticeMessage: ({ item, iterationString }) => `Cleaning paths ${iterationString} - ${item}`,
-        items: [...cachedPaths],
-        pluginNoticeComponent: this.pluginNoticeComponent,
-        processItem: (path) => {
-          this.pathInoMap.deletePath(path);
-        },
-        progressBarTitle: 'Cleanup...',
-        shouldShowProgressBar: true
-      });
+    // Changes made from the patch below until the watcher runs reach nobody, so the probes, which can take seconds, run
+    // before it. Their answers are kept, so starting the watcher does not wait for them again.
+    await this.shouldPoll();
+    await this.indexFilesChangedDuringWalk({ failedFiles, listedPaths, offlineRenames });
+    await this.cleanGonePaths();
+
+    // A patch added once unloading has started would never be removed.
+    if (this.isAborted()) {
+      return;
     }
 
     const patch = this.addChild(new FileSystemAdapterOnFileChangePatchComponent(this.fileSystemAdapter));
@@ -230,6 +235,24 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
       return canSee;
     })();
     return this.canPollingSeeNewEntriesPromise;
+  }
+
+  private async cleanGonePaths(): Promise<void> {
+    const gonePaths = this.pathInoMap.getPaths().filter((path) => !this.app.vault.getAbstractFileByPath(path));
+    if (gonePaths.length === 0) {
+      return;
+    }
+    await loop({
+      abortSignal: this.abortSignalComponent.abortSignal,
+      buildNoticeMessage: ({ item, iterationString }) => `Cleaning paths ${iterationString} - ${item}`,
+      items: gonePaths,
+      pluginNoticeComponent: this.pluginNoticeComponent,
+      processItem: (path) => {
+        this.pathInoMap.deletePath(path);
+      },
+      progressBarTitle: 'Cleanup...',
+      shouldShowProgressBar: true
+    });
   }
 
   /**
@@ -369,6 +392,80 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
     }
   }
 
+  private async indexFile(params: ExternalRenameHandlerComponentIndexFileParams): Promise<void> {
+    const { file, isCached, listedPath, offlineRenames } = params;
+    // A rename made inside Obsidian moves the same file object to its new path, even while its `stat` below is awaited.
+    const { path } = file;
+    if (isDotFile(path) || (isCached && this.isCachedEntryCurrent(file))) {
+      return;
+    }
+
+    let stats: Stats;
+    try {
+      // `getFullPath`, never `getFullRealPath`: `file.path` is normalized (NFC), and only `getFullPath` maps it back to
+      // the real on-disk name. A decomposed (NFD) name would otherwise point at a file that does not exist.
+      stats = await stat(this.fileSystemAdapter.getFullPath(path));
+    } catch (error) {
+      if (!isFileNotFoundError(error)) {
+        throw error;
+      }
+      // On a large vault the walk takes a while, and a file listed at its start, such as the temp file of a save, can be
+      // gone by its turn. Its old entry stays for now, so that a file renamed away is recognized at its new path.
+      this.debug('"%s" is gone since the vault was listed, so it is skipped.', path);
+      return;
+    }
+
+    // Obsidian has already reported a rename of its own.
+    const isRenamedInObsidian = listedPath !== undefined && listedPath !== path;
+    if (!isCached && !isRenamedInObsidian) {
+      const oldPath = this.getOfflineRenameOldPath(path, stats);
+      if (oldPath !== null) {
+        offlineRenames.push({ file, newPath: path, oldPath });
+      }
+    }
+    this.pathInoMap.set({
+      birthtimeMs: toBirthtimeMs(stats),
+      ino: stats.ino,
+      path,
+      stamp: file instanceof TFile ? toFileStamp(stats) : undefined
+    });
+  }
+
+  /**
+   * Indexes what changed on disk while the startup pass was walking the vault.
+   *
+   * Until the patch is installed Obsidian's own watcher keeps the vault current, but it reads an external rename as a
+   * delete plus a create, and the file at the new path is not in the walk's list. Left out of the map, that file loses its
+   * links, and its later removal is reported to nobody. So the vault is compared with the map once more, which stats only
+   * the files the map does not describe.
+   *
+   * @param params - The parameters.
+   */
+  private async indexFilesChangedDuringWalk(params: ExternalRenameHandlerComponentIndexFilesChangedDuringWalkParams): Promise<void> {
+    const { failedFiles, listedPaths, offlineRenames } = params;
+    // eslint-disable-next-line obsidian-dev-toolkit/no-vault-walk-before-metadata-cache-ready -- Like the walk before it, this one stats paths only, never getFileCache().
+    const files = this.app.vault.getAllLoadedFiles().filter((file) => !isDotFile(file.path) && !failedFiles.has(file) && !this.isCachedEntryCurrent(file));
+    if (files.length === 0) {
+      return;
+    }
+    await loop({
+      abortSignal: this.abortSignalComponent.abortSignal,
+      buildNoticeMessage: ({ item, iterationString }) => `Preparing changed files ${iterationString} - ${item.path}`,
+      items: files,
+      pluginNoticeComponent: this.pluginNoticeComponent,
+      processItem: async (file) => {
+        await this.indexFile({
+          file,
+          isCached: this.pathInoMap.getIno(file.path) !== null,
+          listedPath: listedPaths.get(file),
+          offlineRenames
+        });
+      },
+      progressBarTitle: 'Initializing...',
+      shouldShowProgressBar: true
+    });
+  }
+
   private isAborted(): boolean {
     return this.abortSignalComponent.abortSignal.aborted;
   }
@@ -446,7 +543,7 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
   }
 
   /**
-   * Reports the renames made while Obsidian was closed the way a live rename is reported: as a vault `rename` event fired
+   * Reports the renames made while Obsidian was closed, or before the watcher started, the way a live rename is reported: as a vault `rename` event fired
    * once the file is already at its new path, which is what the link handler, bookmarks and the recent files react to.
    *
    * @param offlineRenames - The renames found while indexing the vault.
@@ -468,7 +565,7 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
 
     if (reportedCount > 0) {
       this.pluginNoticeComponent.showNotice(
-        `Detected ${String(reportedCount)} ${reportedCount === 1 ? 'rename' : 'renames'} made while Obsidian was closed.`
+        `Detected ${String(reportedCount)} ${reportedCount === 1 ? 'rename' : 'renames'} made while Obsidian was closed or starting.`
       );
     }
   }
@@ -535,6 +632,10 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
 
 function getDepth(path: string): number {
   return path.split('/').length;
+}
+
+function isFileNotFoundError(error: unknown): boolean {
+  return (error as null | Partial<NodeJS.ErrnoException>)?.code === 'ENOENT';
 }
 
 function isSameStamp(stamp: FileStamp | null, other: FileStamp): boolean {

@@ -9,13 +9,18 @@ import type {
   FileSystemAdapter as FileSystemAdapterOriginal,
   TAbstractFile
 } from 'obsidian';
-import type { Mock } from 'vitest';
+import type {
+  Mock,
+  MockInstance
+} from 'vitest';
 
+import { drainCollectedUnhandledAsyncErrors } from '@mnaoumov/typescript-lib/error';
 import {
   noop,
   noopAsync
 } from '@mnaoumov/typescript-lib/function';
 import { castTo } from '@mnaoumov/typescript-lib/object-utils';
+import { ensureNonNullable } from '@mnaoumov/typescript-lib/type-guards';
 import { resolveValue } from '@mnaoumov/typescript-lib/value-provider';
 import { waitForAllAsyncOperations } from '@mnaoumov/typescript-test-toolkit/async-operation-tracking';
 import { strictProxy } from '@mnaoumov/typescript-test-toolkit/strict-proxy';
@@ -363,6 +368,39 @@ function getWatchOptions(): WatchVaultParams['options'] {
   return getLastWatch().params.options;
 }
 
+/**
+ * Makes the map stub keep what is written to it, for the startup pass, which reads its own writes back.
+ *
+ * @param entries - The entries persisted by the previous session.
+ */
+function seedMap(entries: readonly SetParams[]): void {
+  const map = new Map<string, SetParams>();
+  function getPath(ino: number): null | string {
+    return [...map.values()].find((entry) => entry.ino === ino)?.path ?? null;
+  }
+  function set(entry: SetParams): void {
+    const oldPath = getPath(entry.ino);
+    if (oldPath !== null) {
+      map.delete(oldPath);
+    }
+    map.set(entry.path, entry);
+  }
+  for (const entry of entries) {
+    set(entry);
+  }
+  const stub = hoisted.pathInoMapStub;
+  stub.deletePath.mockImplementation((path) => {
+    map.delete(path);
+  });
+  stub.getBirthtime.mockImplementation((path) => map.get(path)?.birthtimeMs ?? null);
+  // The root's inode is matched here, or the pass would clear the map.
+  stub.getIno.mockImplementation((path) => path === '/' ? ROOT_INO : map.get(path)?.ino ?? null);
+  stub.getPath.mockImplementation(getPath);
+  stub.getPaths.mockImplementation(() => [...map.keys()]);
+  stub.getStamp.mockImplementation((path) => map.get(path)?.stamp ?? null);
+  stub.set.mockImplementation(set);
+}
+
 function seedOnRawTarget(strictProxiedObject: object, key: string, value: unknown): void {
   const rawTarget = castTo<object | undefined>(Reflect.get(strictProxiedObject, STRICT_PROXY_TARGET_SYMBOL)) ?? strictProxiedObject;
   Reflect.set(rawTarget, key, value);
@@ -399,6 +437,8 @@ describe('ExternalRenameHandlerComponent', () => {
     hoisted.pathInoMapStub.getPaths.mockReturnValue([]);
     hoisted.pathInoMapStub.getStamp.mockReturnValue(null);
     hoisted.pathInoMapStub.init.mockResolvedValue(undefined);
+    hoisted.pathInoMapStub.deletePath.mockImplementation(noop);
+    hoisted.pathInoMapStub.set.mockImplementation(noop);
     hoisted.stat.mockResolvedValue({ birthtimeMs: 0, ino: ROOT_INO });
     hoisted.doesFolderMtimeTrackNewEntries.mockResolvedValue(true);
     hoisted.doesNativeWatcherSeeNewEntries.mockResolvedValue(true);
@@ -550,9 +590,7 @@ describe('ExternalRenameHandlerComponent', () => {
     const RENAMED_INO = 200;
 
     function seedRename(oldPath: string, birthtimeMs: null | number = BIRTHTIME_MS): void {
-      hoisted.pathInoMapStub.getPaths.mockReturnValue([oldPath]);
-      hoisted.pathInoMapStub.getPath.mockImplementation((ino) => ino === RENAMED_INO ? oldPath : null);
-      hoisted.pathInoMapStub.getBirthtime.mockImplementation((path) => path === oldPath ? birthtimeMs ?? null : null);
+      seedMap([{ birthtimeMs: castTo<number>(birthtimeMs), ino: RENAMED_INO, path: oldPath }]);
       // The plain `stat` carries a fraction of a millisecond, which the map does not keep.
       hoisted.stat.mockResolvedValue({ birthtimeMs: BIRTHTIME_MS + 0.75, ino: RENAMED_INO });
     }
@@ -564,21 +602,21 @@ describe('ExternalRenameHandlerComponent', () => {
       await createReadyComponent();
       expect(triggerMock).toHaveBeenCalledWith('rename', file, 'old.md');
       expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith({ birthtimeMs: BIRTHTIME_MS, ino: RENAMED_INO, path: 'folder/new.md' });
-      expect(showNoticeMock).toHaveBeenCalledWith('Detected 1 rename made while Obsidian was closed.');
+      expect(showNoticeMock).toHaveBeenCalledWith('Detected 1 rename made while Obsidian was closed or starting.');
     });
 
     it('should count several renames in one notice', async () => {
       const folder = castTo<TAbstractFile>({ path: 'new-folder' });
       const file = castTo<TAbstractFile>({ path: 'new-folder/note.md' });
       loadedFiles = [folder, file];
-      const oldPaths = new Map([[1, 'old-folder'], [2, 'old-folder/note.md']]);
-      hoisted.pathInoMapStub.getPaths.mockReturnValue([...oldPaths.values()]);
-      hoisted.pathInoMapStub.getPath.mockImplementation((ino) => oldPaths.get(ino) ?? null);
-      hoisted.pathInoMapStub.getBirthtime.mockReturnValue(BIRTHTIME_MS);
+      seedMap([
+        { birthtimeMs: BIRTHTIME_MS, ino: 1, path: 'old-folder' },
+        { birthtimeMs: BIRTHTIME_MS, ino: 2, path: 'old-folder/note.md' }
+      ]);
       hoisted.stat.mockImplementation((path: string) => Promise.resolve({ birthtimeMs: BIRTHTIME_MS, ino: path.endsWith('note.md') ? 2 : (path.endsWith('new-folder') ? 1 : ROOT_INO) }));
       await createReadyComponent();
       expect(triggerMock.mock.calls).toEqual([['rename', folder, 'old-folder'], ['rename', file, 'old-folder/note.md']]);
-      expect(showNoticeMock).toHaveBeenCalledWith('Detected 2 renames made while Obsidian was closed.');
+      expect(showNoticeMock).toHaveBeenCalledWith('Detected 2 renames made while Obsidian was closed or starting.');
     });
 
     it('should wait for the metadata cache to be clean before reporting', async () => {
@@ -778,6 +816,161 @@ describe('ExternalRenameHandlerComponent', () => {
       getWatcherHandler('all')('add', 'bigint.md', { birthtimeMs: BigInt(BIRTHTIME_MS), ino: 301n });
       expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ birthtimeMs: BIRTHTIME_MS, ino: 300, path: 'plain.md' }));
       expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ birthtimeMs: BIRTHTIME_MS, ino: 301, path: 'bigint.md' }));
+    });
+  });
+
+  describe('changes made while the startup pass walks the vault', () => {
+    const BIRTHTIME_MS = 1234;
+    const FIRST_PATH = 'a-first.md';
+    const OLD_PATH = 'old.md';
+    const NEW_PATH = 'new.md';
+    const OLD_INO = 200;
+    const OLD_ENTRY: SetParams = { birthtimeMs: BIRTHTIME_MS, ino: OLD_INO, path: OLD_PATH };
+
+    let consoleErrorSpy: MockInstance<typeof console.error>;
+    let inosOnDisk: Map<string, number>;
+    let changeDuringWalk: () => void;
+
+    beforeEach(() => {
+      consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(noop);
+      inosOnDisk = new Map([[FIRST_PATH, 150], [OLD_PATH, OLD_INO]]);
+      changeDuringWalk = noop;
+      // The first listed file is always stat-ed, and the disk and the vault change right after that.
+      hoisted.stat.mockImplementation((fullPath: string) => {
+        const path = fullPath.replace(/^\/test-vault\/?/, '');
+        if (path === '') {
+          return Promise.resolve({ birthtimeMs: 0, ino: ROOT_INO });
+        }
+        const ino = inosOnDisk.get(path);
+        if (path === FIRST_PATH) {
+          changeDuringWalk();
+        }
+        return ino === undefined
+          ? Promise.reject(createFileSystemError('ENOENT'))
+          : Promise.resolve({ birthtimeMs: BIRTHTIME_MS, ino });
+      });
+      loadedFiles = [castTo<TAbstractFile>({ path: FIRST_PATH }), castTo<TAbstractFile>({ path: OLD_PATH })];
+      seedMap([]);
+    });
+
+    afterEach(() => {
+      consoleErrorSpy.mockRestore();
+    });
+
+    function createFileSystemError(code: string): Error {
+      return Object.assign(new Error(`${code}: stat`), { code });
+    }
+
+    function renameOutsideObsidian(): TAbstractFile {
+      const newFile = castTo<TAbstractFile>({ path: NEW_PATH });
+      inosOnDisk.delete(OLD_PATH);
+      inosOnDisk.set(NEW_PATH, OLD_INO);
+      // Obsidian reads it as a delete plus a create, and the walk goes on over the list it took before.
+      loadedFiles = [...loadedFiles.filter((file) => file.path !== OLD_PATH), newFile];
+      return newFile;
+    }
+
+    // Regression test: the temp file of a save, listed at the start of the walk and gone by its turn, raised an unhandled
+    // `ENOENT` error.
+    it('should skip a file deleted before its turn and index the rest', async () => {
+      loadedFiles.push(castTo<TAbstractFile>({ path: 'last.md' }));
+      inosOnDisk.set('last.md', 300);
+      changeDuringWalk = (): void => {
+        inosOnDisk.delete(OLD_PATH);
+        loadedFiles = loadedFiles.filter((file) => file.path !== OLD_PATH);
+      };
+      await createReadyComponent();
+      expect(hoisted.stat).toHaveBeenCalledWith(`/test-vault/${OLD_PATH}`);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      expect(hoisted.pathInoMapStub.getPaths()).toEqual([FIRST_PATH, 'last.md']);
+      expect(hoisted.watchVault).toHaveBeenCalled();
+    });
+
+    it('should still report another error of a file, and index the rest', async () => {
+      const unreadableFile = castTo<TAbstractFile>({ path: 'unreadable.md' });
+      loadedFiles.unshift(unreadableFile);
+      const fileError = createFileSystemError('EPERM');
+      const statOnDisk = ensureNonNullable(hoisted.stat.getMockImplementation());
+      hoisted.stat.mockImplementation((fullPath: string) => fullPath.endsWith(unreadableFile.path) ? Promise.reject(fileError) : statOnDisk(fullPath));
+      await createReadyComponent();
+      // Once, although the vault is looked at a second time after the walk.
+      expect(drainCollectedUnhandledAsyncErrors()).toEqual([expect.objectContaining({ cause: fileError })]);
+      expect(consoleErrorSpy).toHaveBeenCalledWith('Error processing item', unreadableFile);
+      expect(hoisted.pathInoMapStub.getPaths()).toEqual([FIRST_PATH, OLD_PATH]);
+    });
+
+    it('should report a file renamed away before its turn as a vault rename', async () => {
+      // A file the previous session recorded, edited since, so the walk has to look at it again.
+      loadedFiles = [castTo<TAbstractFile>({ path: FIRST_PATH }), createFile(OLD_PATH, { mtime: 6000, size: 43 })];
+      seedMap([{ ...OLD_ENTRY, stamp: { mtime: 5000, size: 42 } }]);
+      let newFile: TAbstractFile | undefined;
+      changeDuringWalk = (): void => {
+        newFile = renameOutsideObsidian();
+      };
+      await createReadyComponent();
+      expect(triggerMock.mock.calls).toEqual([['rename', newFile, OLD_PATH]]);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      expect(hoisted.pathInoMapStub.getPaths()).toEqual([FIRST_PATH, NEW_PATH]);
+    });
+
+    it('should report a file renamed away after its turn as a vault rename', async () => {
+      loadedFiles.reverse();
+      let newFile: TAbstractFile | undefined;
+      changeDuringWalk = (): void => {
+        newFile = renameOutsideObsidian();
+      };
+      await createReadyComponent();
+      expect(triggerMock.mock.calls).toEqual([['rename', newFile, OLD_PATH]]);
+      expect(hoisted.pathInoMapStub.getIno(NEW_PATH)).toBe(OLD_INO);
+    });
+
+    it('should record a file renamed inside Obsidian without reporting it again', async () => {
+      seedMap([OLD_ENTRY]);
+      const file = ensureNonNullable(loadedFiles[1]);
+      changeDuringWalk = (): void => {
+        inosOnDisk.delete(OLD_PATH);
+        inosOnDisk.set(NEW_PATH, OLD_INO);
+        castTo<MutablePathFile>(file).path = NEW_PATH;
+      };
+      await createReadyComponent();
+      expect(triggerMock).not.toHaveBeenCalled();
+      expect(hoisted.pathInoMapStub.getPaths()).toEqual([FIRST_PATH, NEW_PATH]);
+    });
+
+    // An unlink of a path the map does not hold is reported to nobody, so the vault kept such a file after it was deleted.
+    it('should record a file created during the walk, so its later removal is reported', async () => {
+      changeDuringWalk = (): void => {
+        inosOnDisk.set(NEW_PATH, 400);
+        loadedFiles = [...loadedFiles, castTo<TAbstractFile>({ path: NEW_PATH })];
+      };
+      hoisted.settings.deletionRenameDetectionTimeoutInMilliseconds = 0;
+      await createReadyComponent();
+      expect(triggerMock).not.toHaveBeenCalled();
+      getWatcherHandler('all')('unlink', NEW_PATH);
+      expect(originalOnFileChangeSpy).toHaveBeenCalledWith(NEW_PATH);
+    });
+
+    it('should cover the changes made while the drive is probed', async () => {
+      let newFile: TAbstractFile | undefined;
+      hoisted.doesFolderMtimeTrackNewEntries.mockImplementationOnce(async () => {
+        newFile = renameOutsideObsidian();
+        await noopAsync();
+        return true;
+      });
+      await createReadyComponent();
+      expect(triggerMock.mock.calls).toEqual([['rename', newFile, OLD_PATH]]);
+    });
+
+    it('should not patch the adapter when unloading starts while the drive is probed', async () => {
+      const { onFileChange } = adapter;
+      hoisted.doesFolderMtimeTrackNewEntries.mockImplementationOnce(async () => {
+        abortController.abort();
+        await noopAsync();
+        return true;
+      });
+      await createReadyComponent();
+      expect(adapter.onFileChange).toBe(onFileChange);
+      expect(hoisted.watchVault).not.toHaveBeenCalled();
     });
   });
 
@@ -1163,6 +1356,21 @@ describe('ExternalRenameHandlerComponent', () => {
       await flush();
       expect(hoisted.watchVault).not.toHaveBeenCalled();
       component.unload();
+    });
+
+    it('should not replace the watcher when unloaded while a settings change probes the drive', async () => {
+      hoisted.settings.pollingMode = PollingMode.Never;
+      await createReadyComponent();
+      hoisted.doesFolderMtimeTrackNewEntries.mockImplementationOnce(async () => {
+        abortController.abort();
+        await noopAsync();
+        return true;
+      });
+      hoisted.settings.pollingMode = PollingMode.Always;
+      await hoisted.capturedSaveSettingsHandlers[0]?.();
+      expect(hoisted.doesFolderMtimeTrackNewEntries).toHaveBeenCalledTimes(1);
+      expect(hoisted.watchVault).toHaveBeenCalledTimes(1);
+      expect(getWatcher().close).not.toHaveBeenCalled();
     });
 
     it('should close a watcher that finished starting after unloading began', async () => {
