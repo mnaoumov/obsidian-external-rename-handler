@@ -30,9 +30,25 @@ const RENAMED_NOTE_PATH = 'offline-rename-renamed.md';
 const REPLACEMENT_TEMP_PATH = '.offline-rename-replacement.tmp';
 const REPLACED_CONTENT = 'content replaced by a save that swapped a new copy in';
 
+// Unknown to the map, so the startup pass stats it, which is where the test changes the disk.
+const TRIGGER_NOTE_PATH = 'offline-rename-trigger.md';
+// Listed after the trigger note, and gone by its own turn.
+const VANISHING_NOTE_PATH = 'offline-rename-vanishing.md';
+
 interface ComponentTreeNode {
   readonly _children?: ComponentTreeNode[];
   readonly watcher?: null | VaultWatcherSlice;
+}
+
+interface FileSystemPromisesSlice {
+  readonly rename: (oldPath: string, newPath: string) => Promise<void>;
+  readonly rm: (path: string) => Promise<void>;
+  // eslint-disable-next-line typescript-dev-toolkit/readonly-interface-members -- The test wraps it to change the disk in the middle of the startup pass.
+  stat: (path: string, ...$arguments: unknown[]) => Promise<unknown>;
+}
+
+interface NodeRequireWindow {
+  readonly require: (id: string) => unknown;
 }
 
 interface RenameRecord {
@@ -58,6 +74,15 @@ interface SyncStandInWindow {
 interface VaultWatcherSlice {
   readonly folderWatchers: Map<string, WatcherSlice>;
   readonly rootWatcher: WatcherSlice;
+}
+
+interface WalkChangeWindow {
+  // eslint-disable-next-line typescript-dev-toolkit/readonly-interface-members -- The wrapped `stat` records the paths it failed on here.
+  walkChangeMissingPaths?: string[];
+  // eslint-disable-next-line typescript-dev-toolkit/readonly-interface-members -- The wrapped `console.error` records its calls here.
+  walkChangeProcessingErrorCount?: number;
+  // eslint-disable-next-line typescript-dev-toolkit/readonly-interface-members -- Installed and torn down from inside the app.
+  walkChangeRestore?: () => void;
 }
 
 interface WatcherSlice {
@@ -308,6 +333,117 @@ describe('Renames made while the plugin was not running', () => {
 
     const records = await waitForRecordedRename({ newPath: RENAMED_NOTE_PATH, oldPath: ORIGINAL_NOTE_PATH });
     expect(records.filter((r) => r.newPath === RENAMED_NOTE_PATH)).toHaveLength(1);
+  });
+
+  /*
+   * Regression test: a file that vanished between the startup pass's listing and its turn raised an unhandled `ENOENT`
+   * error, and a file renamed in that window was missing from the map, so its links were left and its later removal was
+   * reported to nobody. The plugin's `stat` is held on one note until the disk and the vault have both changed.
+   */
+  it('should follow a rename and a deletion made while the startup pass walks the vault', async () => {
+    await writeFile(getFullPath(ORIGINAL_NOTE_PATH), 'content', 'utf-8');
+    await waitForVaultToSee(ORIGINAL_NOTE_PATH, true);
+    await waitForWatcherReady();
+
+    await setPluginEnabled(false);
+    await writeFile(getFullPath(TRIGGER_NOTE_PATH), 'trigger', 'utf-8');
+    await waitForVaultToSee(TRIGGER_NOTE_PATH, true);
+    await writeFile(getFullPath(VANISHING_NOTE_PATH), 'vanishing', 'utf-8');
+    await waitForVaultToSee(VANISHING_NOTE_PATH, true);
+
+    await startRecordingRenames();
+    await evalInObsidian({
+      callback({ app, fullPaths, lib: { waitUntil }, paths, WAIT_TIMEOUT_IN_MILLISECONDS: timeoutInMilliseconds }) {
+        const walkWindow = window as WalkChangeWindow;
+        const fileSystemPromises = (window as NodeRequireWindow).require('node:fs/promises') as FileSystemPromisesSlice;
+        const originalStat = fileSystemPromises.stat;
+        const originalConsoleError = console.error;
+        const missingPaths: string[] = [];
+        let isChanged = false;
+        walkWindow.walkChangeMissingPaths = missingPaths;
+        walkWindow.walkChangeProcessingErrorCount = 0;
+        walkWindow.walkChangeRestore = (): void => {
+          fileSystemPromises.stat = originalStat;
+          console.error = originalConsoleError;
+        };
+        console.error = (...$arguments: unknown[]): void => {
+          if ($arguments[0] === 'Error processing item') {
+            walkWindow.walkChangeProcessingErrorCount = (walkWindow.walkChangeProcessingErrorCount ?? 0) + 1;
+          }
+          originalConsoleError(...$arguments);
+        };
+        fileSystemPromises.stat = async (path, ...$arguments): Promise<unknown> => {
+          const name = path.replaceAll('\\', '/').split('/').at(-1);
+          if (name === paths.trigger && !isChanged) {
+            isChanged = true;
+            await fileSystemPromises.rename(fullPaths.original, fullPaths.renamed);
+            await fileSystemPromises.rm(fullPaths.vanishing);
+            await waitUntil({
+              message: 'The vault never saw the changes made during the startup pass',
+              predicate: () =>
+                app.vault.getAbstractFileByPath(paths.renamed) !== null
+                && app.vault.getAbstractFileByPath(paths.original) === null
+                && app.vault.getAbstractFileByPath(paths.vanishing) === null,
+              timeoutInMilliseconds
+            });
+          }
+          try {
+            return await originalStat(path, ...$arguments);
+          } catch (error) {
+            missingPaths.push(name ?? '');
+            throw error;
+          }
+        };
+      },
+      input: {
+        fullPaths: {
+          original: getFullPath(ORIGINAL_NOTE_PATH),
+          renamed: getFullPath(RENAMED_NOTE_PATH),
+          vanishing: getFullPath(VANISHING_NOTE_PATH)
+        },
+        paths: {
+          original: ORIGINAL_NOTE_PATH,
+          renamed: RENAMED_NOTE_PATH,
+          trigger: TRIGGER_NOTE_PATH,
+          vanishing: VANISHING_NOTE_PATH
+        },
+        WAIT_TIMEOUT_IN_MILLISECONDS
+      },
+      vaultPath: getTemporaryVault().path
+    });
+
+    try {
+      await setPluginEnabled(true);
+      const records = await waitForRecordedRename({ newPath: RENAMED_NOTE_PATH, oldPath: ORIGINAL_NOTE_PATH });
+      expect(records.filter((r) => r.newPath === RENAMED_NOTE_PATH)).toHaveLength(1);
+
+      const { missingPaths, processingErrorCount } = await evalInObsidian({
+        callback() {
+          const walkWindow = window as WalkChangeWindow;
+          return { missingPaths: walkWindow.walkChangeMissingPaths, processingErrorCount: walkWindow.walkChangeProcessingErrorCount };
+        },
+        input: {},
+        vaultPath: getTemporaryVault().path
+      });
+      // The pass did meet the vanished file, and reported no error for it.
+      expect(missingPaths).toContain(VANISHING_NOTE_PATH);
+      expect(processingErrorCount).toBe(0);
+
+      // The renamed note is in the map, so its removal reaches the vault.
+      await waitForWatcherReady();
+      await rm(getFullPath(RENAMED_NOTE_PATH));
+      await waitForVaultToSee(RENAMED_NOTE_PATH, false);
+    } finally {
+      await evalInObsidian({
+        callback() {
+          (window as WalkChangeWindow).walkChangeRestore?.();
+        },
+        input: {},
+        vaultPath: getTemporaryVault().path
+      });
+      await rm(getFullPath(TRIGGER_NOTE_PATH), { force: true });
+      await rm(getFullPath(VANISHING_NOTE_PATH), { force: true });
+    }
   });
 
   /*

@@ -20,6 +20,8 @@ It is careful about what counts:
 - A copy is a new file with a new inode, so it is never taken for a rename. A file moved out of the vault is simply gone.
 - A file saved by writing a new copy and swapping it in while Obsidian was closed gets a new inode. The plugin notices at the next start, because the file's modification time or size no longer matches the saved one, and records the new inode. The same save made while Obsidian is running is followed as it happens.
 
+The same goes for a file renamed **while Obsidian is starting**. On a large vault the plugin needs a while to look through it all, and it takes a second look at what changed in the meantime before it starts watching. Such a file is recognized only if the plugin already knew it, from an earlier session or from earlier in the same look through the vault.
+
 Files the plugin has not seen since an update to **4.1.0** carry no saved creation time yet. They get one at the next start, so the first restart after the update cannot recognize them. The `shouldDetectOfflineRenames` setting in [04 Settings](<./04 Settings.md>) turns this whole check off.
 
 That `rename` event is where this plugin's job ends. Obsidian only rewrites links when *it* performs the rename, so something has to act on the event - and since **4.0.0** that something is [Advanced Rename and Delete Handler](https://github.com/mnaoumov/obsidian-advanced-rename-and-delete-handler), which owns rename and delete handling for the whole vault rather than a copy of it living inside each plugin that happened to need one. Without it installed, an external rename is still detected and the file keeps its identity, but the notes pointing at the old name are left as they were.
