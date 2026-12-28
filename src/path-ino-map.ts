@@ -22,7 +22,7 @@ export interface FileStamp {
 interface DatabaseEntry {
   // Absent from an entry written before 4.1.0.
   readonly birthtimeMs?: number;
-  // A plain number in an entry written by 4.3.0 or older.
+  // A plain number in an entry written by 4.4.0 or older.
   readonly ino: bigint | number;
   // Absent from an entry written before 4.1.0, and from a folder's.
   readonly mtime?: number;
