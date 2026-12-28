@@ -1,5 +1,22 @@
 # CHANGELOG
 
+## 4.4.0
+
+This release has 1 new feature, 2 fixes and 1 documentation change. 2 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
+
+### New
+
+- **notice:** say that offline renames wait for Obsidian indexing to finish
+
+### Fixed
+
+- do not block the app after a burst of external changes
+- handle files renamed or removed while Obsidian is starting
+
+### Documentation
+
+- add .env.example with every key of .env
+
 ## 4.3.0
 
 This release has 1 new feature, 2 fixes, 1 improvement and 2 documentation changes. 4 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
