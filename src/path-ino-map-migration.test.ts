@@ -31,7 +31,7 @@ it('imports legacy observations into device-local records without touching the v
   await seedLegacy(app);
   const map = new PathInoMap();
   await map.init(app);
-  expect(map.getIno('alpha.md')).toBe(42);
+  expect(map.getIno('alpha.md')).toBe(42n);
   expect(map.getBirthtime('alpha.md')).toBeNull();
   expect(map.getStamp('alpha.md')).toBeNull();
   const local = await LocalDataStore.open({ factory: window.indexedDB, pluginId: 'external-rename-handler', storeId: 'path-ino-v1', vaultId: app.appId });
@@ -51,9 +51,9 @@ it('does not resurrect imported paths after deletion or clear and reopening', as
   const reopened = new PathInoMap();
   await reopened.init(app);
   expect(reopened.getPaths()).toEqual([]);
-  reopened.set({ birthtimeMs: 7, ino: 43, path: 'bravo.md', stamp: { mtime: 8, size: 9 } });
+  reopened.set({ birthtimeMs: 7, ino: 43n, path: 'bravo.md', stamp: { mtime: 8, size: 9 } });
   reopened.clear();
-  reopened.set({ birthtimeMs: 10, ino: 44, path: 'charlie.md' });
+  reopened.set({ birthtimeMs: 10, ino: 44n, path: 'charlie.md' });
   await reopened.disposeAsync();
   const final = new PathInoMap();
   await final.init(app);
@@ -67,8 +67,8 @@ it('keeps vault observations isolated even when paths and inodes match', async (
   const bravo = new PathInoMap();
   await alpha.init(strictProxy<App>({ appId: 'alpha' }));
   await bravo.init(strictProxy<App>({ appId: 'bravo' }));
-  alpha.set({ birthtimeMs: 10, ino: 42, path: 'alpha.md' });
-  bravo.set({ birthtimeMs: 20, ino: 42, path: 'bravo.md' });
+  alpha.set({ birthtimeMs: 10, ino: 42n, path: 'alpha.md' });
+  bravo.set({ birthtimeMs: 20, ino: 42n, path: 'bravo.md' });
   await alpha.disposeAsync();
   await bravo.disposeAsync();
   const reopened = new PathInoMap();
@@ -95,7 +95,7 @@ it('retries an aborted import on restart without a premature marker', async () =
   commit.mockRestore();
   const reopened = new PathInoMap();
   await reopened.init(app);
-  expect(reopened.getIno('alpha.md')).toBe(42);
+  expect(reopened.getIno('alpha.md')).toBe(42n);
   await reopened.disposeAsync();
 });
 
@@ -113,19 +113,19 @@ it('serializes in-flight writes with clear, inode reassignment and later changes
     await barrier;
     await original.call(this, params);
   });
-  map.set({ birthtimeMs: 10, ino: 42, path: 'alpha.md' });
+  map.set({ birthtimeMs: 10, ino: 42n, path: 'alpha.md' });
   await vi.advanceTimersByTimeAsync(5000);
   expect(commit).toHaveBeenCalledOnce();
   map.clear();
-  map.set({ birthtimeMs: 20, ino: 43, path: 'bravo.md' });
-  map.set({ birthtimeMs: 20, ino: 43, path: 'charlie.md', stamp: { mtime: 30, size: 40 } });
+  map.set({ birthtimeMs: 20, ino: 43n, path: 'bravo.md' });
+  map.set({ birthtimeMs: 20, ino: 43n, path: 'charlie.md', stamp: { mtime: 30, size: 40 } });
   release();
   await map.disposeAsync();
   vi.useRealTimers();
   const reopened = new PathInoMap();
   await reopened.init(app);
   expect(reopened.getPaths()).toEqual(['charlie.md']);
-  expect(reopened.getPath(43)).toBe('charlie.md');
+  expect(reopened.getPath(43n)).toBe('charlie.md');
   expect(reopened.getStamp('charlie.md')).toEqual({ mtime: 30, size: 40 });
   await reopened.disposeAsync();
 });
@@ -143,13 +143,13 @@ it('retains failed writes for disposal and rejects changes after disposal', asyn
     });
     return request;
   });
-  map.set({ birthtimeMs: 10, ino: 42, path: 'alpha.md' });
+  map.set({ birthtimeMs: 10, ino: 42n, path: 'alpha.md' });
   await vi.advanceTimersByTimeAsync(5000);
   await map.disposeAsync();
   await map.disposeAsync();
   map.clear();
   map.deletePath('alpha.md');
-  map.set({ birthtimeMs: 20, ino: 43, path: 'bravo.md' });
+  map.set({ birthtimeMs: 20, ino: 43n, path: 'bravo.md' });
   expect(map.getPaths()).toEqual(['alpha.md']);
   vi.useRealTimers();
   const reopened = new PathInoMap();
@@ -162,7 +162,7 @@ it('drains accepted mutations and closes when unloaded during open', async () =>
   const app = strictProxy<App>({ appId: 'alpha' });
   const map = new PathInoMap();
   const initializing = map.init(app);
-  map.set({ birthtimeMs: 10, ino: 42, path: 'alpha.md' });
+  map.set({ birthtimeMs: 10, ino: 42n, path: 'alpha.md' });
   const close = vi.spyOn(LocalDataStore.prototype, 'close');
   map.dispose();
   await initializing;
@@ -170,7 +170,7 @@ it('drains accepted mutations and closes when unloaded during open', async () =>
   expect(close).toHaveBeenCalledOnce();
   const reopened = new PathInoMap();
   await reopened.init(app);
-  expect(reopened.getIno('alpha.md')).toBe(42);
+  expect(reopened.getIno('alpha.md')).toBe(42n);
   await reopened.disposeAsync();
 });
 
@@ -223,7 +223,7 @@ it('closes the connection even when the final drain fails', async () => {
   vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(() => {
     throw new Error('quota');
   });
-  map.set({ birthtimeMs: 10, ino: 42, path: 'alpha.md' });
+  map.set({ birthtimeMs: 10, ino: 42n, path: 'alpha.md' });
   await expect(map.disposeAsync()).rejects.toThrow('quota');
   expect(close).toHaveBeenCalledOnce();
   await expect(map.disposeAsync()).rejects.toThrow('quota');
@@ -234,12 +234,12 @@ it('preserves mutations accepted while existing observations are loading', async
   const app = strictProxy<App>({ appId: 'alpha' });
   const seed = new PathInoMap();
   await seed.init(app);
-  seed.set({ birthtimeMs: 10, ino: 42, path: 'alpha.md' });
+  seed.set({ birthtimeMs: 10, ino: 42n, path: 'alpha.md' });
   await seed.disposeAsync();
   const map = new PathInoMap();
   const initializing = map.init(app);
   map.clear();
-  map.set({ birthtimeMs: 20, ino: 43, path: 'bravo.md' });
+  map.set({ birthtimeMs: 20, ino: 43n, path: 'bravo.md' });
   await initializing;
   expect(map.getPaths()).toEqual(['bravo.md']);
   await map.disposeAsync();
@@ -253,11 +253,11 @@ it('persists inode reassignment accepted during open without retaining the previ
   const app = strictProxy<App>({ appId: 'alpha' });
   const seed = new PathInoMap();
   await seed.init(app);
-  seed.set({ birthtimeMs: 10, ino: 42, path: 'alpha.md' });
+  seed.set({ birthtimeMs: 10, ino: 42n, path: 'alpha.md' });
   await seed.disposeAsync();
   const map = new PathInoMap();
   const initializing = map.init(app);
-  map.set({ birthtimeMs: 10, ino: 42, path: 'bravo.md' });
+  map.set({ birthtimeMs: 10, ino: 42n, path: 'bravo.md' });
   await initializing;
   expect(map.getPaths()).toEqual(['bravo.md']);
   await map.disposeAsync();

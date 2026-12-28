@@ -22,7 +22,8 @@ export interface FileStamp {
 interface DatabaseEntry {
   // Absent from an entry written before 4.1.0.
   readonly birthtimeMs?: number;
-  readonly ino: number;
+  // A plain number in an entry written by 4.3.0 or older.
+  readonly ino: bigint | number;
   // Absent from an entry written before 4.1.0, and from a folder's.
   readonly mtime?: number;
   readonly path: string;
@@ -32,7 +33,8 @@ interface DatabaseEntry {
 
 interface PathInoMapSetParams {
   readonly birthtimeMs: number;
-  readonly ino: number;
+  // Exact: as a plain number, neighboring files on NTFS share one, and all but the last would drop out of the map.
+  readonly ino: bigint;
   readonly path: string;
   // Only a file has one.
   readonly stamp?: FileStamp | undefined;
@@ -72,7 +74,7 @@ export class PathInoMap extends DisposableBase {
   // only those rather than the whole vault.
   private readonly stamps = new Map<string, FileStamp>();
 
-  private readonly twoWayMap = new TwoWayMap<string, number>();
+  private readonly twoWayMap = new TwoWayMap<string, bigint>();
 
   public clear(): void {
     if (this.isClosing) {
@@ -110,11 +112,11 @@ export class PathInoMap extends DisposableBase {
     return this.birthtimes.get(path) ?? null;
   }
 
-  public getIno(path: string): null | number {
+  public getIno(path: string): bigint | null {
     return this.twoWayMap.getValue(path);
   }
 
-  public getPath(ino: number): null | string {
+  public getPath(ino: bigint): null | string {
     return this.twoWayMap.getKey(ino);
   }
 
@@ -249,7 +251,7 @@ export class PathInoMap extends DisposableBase {
           this.birthtimes.delete(path);
           this.stamps.delete(path);
         } else {
-          const oldPath = this.getPath(entry.ino);
+          const oldPath = this.getPath(BigInt(entry.ino));
           if (oldPath !== null && oldPath !== entry.path) {
             this.pendingStoreActions.push([PATH_PREFIX + oldPath, null]);
           }
@@ -266,12 +268,12 @@ export class PathInoMap extends DisposableBase {
   }
 
   private loadEntry(entry: DatabaseEntry): void {
-    const oldPath = this.getPath(entry.ino);
+    const oldPath = this.getPath(BigInt(entry.ino));
     if (oldPath !== null) {
       this.birthtimes.delete(oldPath);
       this.stamps.delete(oldPath);
     }
-    this.twoWayMap.set(entry.path, entry.ino);
+    this.twoWayMap.set(entry.path, BigInt(entry.ino));
     this.birthtimes.delete(entry.path);
     this.stamps.delete(entry.path);
     if (entry.birthtimeMs !== undefined) {
@@ -293,7 +295,8 @@ export class PathInoMap extends DisposableBase {
 function checkEntry(value: unknown): value is DatabaseEntry {
   return typeof value === 'object' && value !== null
     && 'path' in value && typeof value.path === 'string'
-    && 'ino' in value && typeof value.ino === 'number' && Number.isFinite(value.ino)
+    // A plain number above 2^53 was rounded when it was written and may belong to another file, so its path is indexed anew.
+    && 'ino' in value && (typeof value.ino === 'bigint' || Number.isSafeInteger(value.ino))
     && (!('birthtimeMs' in value) || (typeof value.birthtimeMs === 'number' && Number.isFinite(value.birthtimeMs)))
     && (!('mtime' in value) || (typeof value.mtime === 'number' && Number.isFinite(value.mtime)))
     && (!('size' in value) || (typeof value.size === 'number' && Number.isFinite(value.size)));

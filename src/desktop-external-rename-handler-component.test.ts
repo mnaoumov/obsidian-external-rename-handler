@@ -46,7 +46,7 @@ import type {
 import type { PluginSettingsComponent } from './plugin-settings-component.ts';
 
 const STRICT_PROXY_TARGET_SYMBOL = Symbol.for('strictProxyTarget');
-const ROOT_INO = 100;
+const ROOT_INO = 100n;
 
 interface AppGlobal {
   // eslint-disable-next-line typescript-dev-toolkit/readonly-interface-members -- Each fixture installs its app on the global window.
@@ -83,8 +83,8 @@ interface PathInoMapStub {
   readonly clear: Mock<() => void>;
   readonly deletePath: Mock<(path: string) => void>;
   readonly getBirthtime: Mock<(path: string) => null | number>;
-  readonly getIno: Mock<(path: string) => null | number>;
-  readonly getPath: Mock<(ino: number) => null | string>;
+  readonly getIno: Mock<(path: string) => bigint | null>;
+  readonly getPath: Mock<(ino: bigint) => null | string>;
   readonly getPaths: Mock<() => string[]>;
   readonly getStamp: Mock<(path: string) => null | Stamp>;
   readonly init: Mock<(app: AppOriginal) => Promise<void>>;
@@ -94,7 +94,7 @@ interface PathInoMapStub {
 
 interface SetParams {
   readonly birthtimeMs: number;
-  readonly ino: number;
+  readonly ino: bigint;
   readonly path: string;
   readonly stamp?: Stamp | undefined;
 }
@@ -137,7 +137,7 @@ const hoisted = vi.hoisted(() => {
     clear: vi.fn(),
     deletePath: vi.fn(),
     getBirthtime: vi.fn((): null | number => null),
-    getIno: vi.fn((): null | number => null),
+    getIno: vi.fn((): bigint | null => null),
     getPath: vi.fn((): null | string => null),
     getPaths: vi.fn((): string[] => []),
     getStamp: vi.fn((): null | Stamp => null),
@@ -375,7 +375,7 @@ function getWatchOptions(): WatchVaultParams['options'] {
  */
 function seedMap(entries: readonly SetParams[]): void {
   const map = new Map<string, SetParams>();
-  function getPath(ino: number): null | string {
+  function getPath(ino: bigint): null | string {
     return [...map.values()].find((entry) => entry.ino === ino)?.path ?? null;
   }
   function set(entry: SetParams): void {
@@ -512,7 +512,7 @@ describe('ExternalRenameHandlerComponent', () => {
     });
 
     it('should clear the map when the root ino does not match', async () => {
-      hoisted.pathInoMapStub.getIno.mockReturnValue(999);
+      hoisted.pathInoMapStub.getIno.mockReturnValue(999n);
       hoisted.stat.mockResolvedValue({ birthtimeMs: 0, ino: ROOT_INO });
       await createReadyComponent();
       expect(hoisted.pathInoMapStub.clear).toHaveBeenCalled();
@@ -529,10 +529,10 @@ describe('ExternalRenameHandlerComponent', () => {
       loadedFiles = [castTo<TAbstractFile>({ path: '/cached.md' }), castTo<TAbstractFile>({ path: '/new.md' })];
       hoisted.pathInoMapStub.getPaths.mockReturnValue(['/cached.md']);
       hoisted.pathInoMapStub.getBirthtime.mockReturnValue(0);
-      hoisted.stat.mockResolvedValue({ birthtimeMs: 0, ino: 200 });
+      hoisted.stat.mockResolvedValue({ birthtimeMs: 0, ino: 200n });
       await createReadyComponent();
-      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 200, path: '/new.md' }));
-      expect(hoisted.pathInoMapStub.set).not.toHaveBeenCalledWith(expect.objectContaining({ ino: 200, path: '/cached.md' }));
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 200n, path: '/new.md' }));
+      expect(hoisted.pathInoMapStub.set).not.toHaveBeenCalledWith(expect.objectContaining({ ino: 200n, path: '/cached.md' }));
     });
 
     // Regression test for GH #5: `file.path` is normalized (NFC), so a decomposed (NFD) name on disk exists only under
@@ -543,15 +543,15 @@ describe('ExternalRenameHandlerComponent', () => {
       const realPath = normalizedPath.normalize('NFD');
       adapter.getFullPath = (path: string): string => `/test-vault/${path === normalizedPath ? realPath : path}`;
       loadedFiles = [castTo<TAbstractFile>({ path: normalizedPath })];
-      hoisted.stat.mockResolvedValue({ birthtimeMs: 0, ino: 200 });
+      hoisted.stat.mockResolvedValue({ birthtimeMs: 0, ino: 200n });
       await createReadyComponent();
       expect(hoisted.stat).toHaveBeenCalledWith(`/test-vault/${realPath}`);
-      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 200, path: normalizedPath }));
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 200n, path: normalizedPath }));
     });
 
     it('should skip dot files while indexing loaded files', async () => {
       loadedFiles = [castTo<TAbstractFile>({ path: '.dot-folder/config' })];
-      hoisted.stat.mockResolvedValue({ birthtimeMs: 0, ino: 200 });
+      hoisted.stat.mockResolvedValue({ birthtimeMs: 0, ino: 200n });
       await createReadyComponent();
       expect(hoisted.pathInoMapStub.set).not.toHaveBeenCalled();
     });
@@ -587,7 +587,7 @@ describe('ExternalRenameHandlerComponent', () => {
 
   describe('offline renames', () => {
     const BIRTHTIME_MS = 1234;
-    const RENAMED_INO = 200;
+    const RENAMED_INO = 200n;
 
     function seedRename(oldPath: string, birthtimeMs: null | number = BIRTHTIME_MS): void {
       seedMap([{ birthtimeMs: castTo<number>(birthtimeMs), ino: RENAMED_INO, path: oldPath }]);
@@ -610,10 +610,10 @@ describe('ExternalRenameHandlerComponent', () => {
       const file = castTo<TAbstractFile>({ path: 'new-folder/note.md' });
       loadedFiles = [folder, file];
       seedMap([
-        { birthtimeMs: BIRTHTIME_MS, ino: 1, path: 'old-folder' },
-        { birthtimeMs: BIRTHTIME_MS, ino: 2, path: 'old-folder/note.md' }
+        { birthtimeMs: BIRTHTIME_MS, ino: 1n, path: 'old-folder' },
+        { birthtimeMs: BIRTHTIME_MS, ino: 2n, path: 'old-folder/note.md' }
       ]);
-      hoisted.stat.mockImplementation((path: string) => Promise.resolve({ birthtimeMs: BIRTHTIME_MS, ino: path.endsWith('note.md') ? 2 : (path.endsWith('new-folder') ? 1 : ROOT_INO) }));
+      hoisted.stat.mockImplementation((path: string) => Promise.resolve({ birthtimeMs: BIRTHTIME_MS, ino: path.endsWith('note.md') ? 2n : (path.endsWith('new-folder') ? 1 : ROOT_INO) }));
       await createReadyComponent();
       expect(triggerMock.mock.calls).toEqual([['rename', folder, 'old-folder'], ['rename', file, 'old-folder/note.md']]);
       expect(showNoticeMock).toHaveBeenCalledWith('Detected 2 renames made while Obsidian was closed or starting.');
@@ -784,11 +784,11 @@ describe('ExternalRenameHandlerComponent', () => {
       hoisted.pathInoMapStub.getPaths.mockReturnValue(['keep.md']);
       hoisted.pathInoMapStub.getBirthtime.mockReturnValue(BIRTHTIME_MS);
       hoisted.pathInoMapStub.getStamp.mockReturnValue({ mtime: 5000, size: 42 });
-      hoisted.stat.mockResolvedValue({ birthtimeMs: BIRTHTIME_MS + 1, ino: 801, mtimeMs: 6000.4, size: 43 });
+      hoisted.stat.mockResolvedValue({ birthtimeMs: BIRTHTIME_MS + 1, ino: 801n, mtimeMs: 6000.4, size: 43 });
       await createReadyComponent();
       expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith({
         birthtimeMs: BIRTHTIME_MS + 1,
-        ino: 801,
+        ino: 801n,
         path: 'keep.md',
         stamp: { mtime: 6000, size: 43 }
       });
@@ -814,8 +814,8 @@ describe('ExternalRenameHandlerComponent', () => {
       await createReadyComponent();
       getWatcherHandler('all')('add', 'plain.md', { birthtimeMs: BIRTHTIME_MS + 0.75, ino: 300 });
       getWatcherHandler('all')('add', 'bigint.md', { birthtimeMs: BigInt(BIRTHTIME_MS), ino: 301n });
-      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ birthtimeMs: BIRTHTIME_MS, ino: 300, path: 'plain.md' }));
-      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ birthtimeMs: BIRTHTIME_MS, ino: 301, path: 'bigint.md' }));
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ birthtimeMs: BIRTHTIME_MS, ino: 300n, path: 'plain.md' }));
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ birthtimeMs: BIRTHTIME_MS, ino: 301n, path: 'bigint.md' }));
     });
   });
 
@@ -824,16 +824,16 @@ describe('ExternalRenameHandlerComponent', () => {
     const FIRST_PATH = 'a-first.md';
     const OLD_PATH = 'old.md';
     const NEW_PATH = 'new.md';
-    const OLD_INO = 200;
+    const OLD_INO = 200n;
     const OLD_ENTRY: SetParams = { birthtimeMs: BIRTHTIME_MS, ino: OLD_INO, path: OLD_PATH };
 
     let consoleErrorSpy: MockInstance<typeof console.error>;
-    let inosOnDisk: Map<string, number>;
+    let inosOnDisk: Map<string, bigint>;
     let changeDuringWalk: () => void;
 
     beforeEach(() => {
       consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(noop);
-      inosOnDisk = new Map([[FIRST_PATH, 150], [OLD_PATH, OLD_INO]]);
+      inosOnDisk = new Map([[FIRST_PATH, 150n], [OLD_PATH, OLD_INO]]);
       changeDuringWalk = noop;
       // The first listed file is always stat-ed, and the disk and the vault change right after that.
       hoisted.stat.mockImplementation((fullPath: string) => {
@@ -874,7 +874,7 @@ describe('ExternalRenameHandlerComponent', () => {
     // `ENOENT` error.
     it('should skip a file deleted before its turn and index the rest', async () => {
       loadedFiles.push(castTo<TAbstractFile>({ path: 'last.md' }));
-      inosOnDisk.set('last.md', 300);
+      inosOnDisk.set('last.md', 300n);
       changeDuringWalk = (): void => {
         inosOnDisk.delete(OLD_PATH);
         loadedFiles = loadedFiles.filter((file) => file.path !== OLD_PATH);
@@ -940,7 +940,7 @@ describe('ExternalRenameHandlerComponent', () => {
     // An unlink of a path the map does not hold is reported to nobody, so the vault kept such a file after it was deleted.
     it('should record a file created during the walk, so its later removal is reported', async () => {
       changeDuringWalk = (): void => {
-        inosOnDisk.set(NEW_PATH, 400);
+        inosOnDisk.set(NEW_PATH, 400n);
         loadedFiles = [...loadedFiles, castTo<TAbstractFile>({ path: NEW_PATH })];
       };
       hoisted.settings.deletionRenameDetectionTimeoutInMilliseconds = 0;
@@ -1003,19 +1003,19 @@ describe('ExternalRenameHandlerComponent', () => {
       await setup();
       hoisted.pathInoMapStub.getPath.mockReturnValue('test.md');
       getWatcherHandler('all')('add', 'test.md', { ino: 200 });
-      expect(hoisted.pathInoMapStub.set).not.toHaveBeenCalledWith(expect.objectContaining({ ino: 200, path: 'test.md' }));
+      expect(hoisted.pathInoMapStub.set).not.toHaveBeenCalledWith(expect.objectContaining({ ino: 200n, path: 'test.md' }));
     });
 
     it('should index a new file add', async () => {
       await setup();
       getWatcherHandler('all')('add', 'new.md', { ino: 300 });
-      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 300, path: 'new.md' }));
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 300n, path: 'new.md' }));
     });
 
     it('should index a new addDir', async () => {
       await setup();
       getWatcherHandler('all')('addDir', 'newfolder', { ino: 400 });
-      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 400, path: 'newfolder' }));
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 400n, path: 'newfolder' }));
     });
 
     it('should handle a rename with a file entry', async () => {
@@ -1023,7 +1023,7 @@ describe('ExternalRenameHandlerComponent', () => {
       hoisted.pathInoMapStub.getPath.mockReturnValue('old.md');
       adapter.files['old.md'] = { realpath: '/test-vault/old.md' };
       getWatcherHandler('all')('add', 'renamed.md', { ino: 500 });
-      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 500, path: 'renamed.md' }));
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 500n, path: 'renamed.md' }));
       expect(hoisted.pathInoMapStub.deletePath).toHaveBeenCalledWith('old.md');
       expect(adapter.files['renamed.md']).toEqual({ realpath: 'renamed.md' });
       expect(adapter.files['old.md']).toBeUndefined();
@@ -1042,7 +1042,7 @@ describe('ExternalRenameHandlerComponent', () => {
       hoisted.pathInoMapStub.getPath.mockReturnValue('old.md');
       adapter.files['old.md'] = { realpath: '/test-vault/old.md' };
       getWatcherHandler('all')('add', realPath, { ino: 500 });
-      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 500, path: normalizedPath }));
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 500n, path: normalizedPath }));
       expect(adapter.files[normalizedPath]).toEqual({ realpath: realPath });
       expect(adapter.files[realPath]).toBeUndefined();
       expect(onChangeMock).toHaveBeenCalledWith('renamed', normalizedPath, 'old.md');
@@ -1054,7 +1054,7 @@ describe('ExternalRenameHandlerComponent', () => {
       hoisted.settings.deletionRenameDetectionTimeoutInMilliseconds = 0;
       const normalizedPath = 'deleted-й.md';
       const realPath = normalizedPath.normalize('NFD');
-      hoisted.pathInoMapStub.getIno.mockReturnValue(600);
+      hoisted.pathInoMapStub.getIno.mockReturnValue(600n);
       hoisted.pathInoMapStub.getPath.mockReturnValue(normalizedPath);
       getWatcherHandler('all')('unlink', realPath);
       expect(hoisted.pathInoMapStub.getIno).toHaveBeenCalledWith(normalizedPath);
@@ -1067,8 +1067,8 @@ describe('ExternalRenameHandlerComponent', () => {
       await setup();
       hoisted.pathInoMapStub.getPath.mockReturnValue('old.md');
       getWatcherHandler('all')('add', 'renamed.md', { ino: 500n });
-      expect(hoisted.pathInoMapStub.getPath).toHaveBeenCalledWith(500);
-      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 500, path: 'renamed.md' }));
+      expect(hoisted.pathInoMapStub.getPath).toHaveBeenCalledWith(500n);
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 500n, path: 'renamed.md' }));
       expect(hoisted.pathInoMapStub.deletePath).toHaveBeenCalledWith('old.md');
     });
 
@@ -1090,7 +1090,7 @@ describe('ExternalRenameHandlerComponent', () => {
       hoisted.pathInoMapStub.getBirthtime.mockReturnValue(BIRTHTIME_MS);
       adapter.files['deleted.md'] = { realpath: '/test-vault/deleted.md' };
       getWatcherHandler('all')('add', 'created.md', { birthtimeMs: BIRTHTIME_MS + 1, ino: 500 });
-      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ birthtimeMs: BIRTHTIME_MS + 1, ino: 500, path: 'created.md' }));
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ birthtimeMs: BIRTHTIME_MS + 1, ino: 500n, path: 'created.md' }));
       expect(hoisted.pathInoMapStub.deletePath).toHaveBeenCalledWith('deleted.md');
       expect(onChangeMock).not.toHaveBeenCalled();
       expect(adapter.files['deleted.md']).toEqual({ realpath: '/test-vault/deleted.md' });
@@ -1111,7 +1111,7 @@ describe('ExternalRenameHandlerComponent', () => {
     it('should delete after the timeout on unlink', async () => {
       await setup();
       vi.useFakeTimers();
-      hoisted.pathInoMapStub.getIno.mockReturnValue(600);
+      hoisted.pathInoMapStub.getIno.mockReturnValue(600n);
       hoisted.pathInoMapStub.getPath.mockReturnValue('deleted.md');
       getWatcherHandler('all')('unlink', 'deleted.md');
       expect(hoisted.pathInoMapStub.deletePath).not.toHaveBeenCalledWith('deleted.md');
@@ -1122,7 +1122,7 @@ describe('ExternalRenameHandlerComponent', () => {
     it('should delete after the timeout on unlinkDir', async () => {
       await setup();
       vi.useFakeTimers();
-      hoisted.pathInoMapStub.getIno.mockReturnValue(700);
+      hoisted.pathInoMapStub.getIno.mockReturnValue(700n);
       hoisted.pathInoMapStub.getPath.mockReturnValue('deleted-dir');
       getWatcherHandler('all')('unlinkDir', 'deleted-dir');
       vi.advanceTimersByTime(500);
@@ -1133,10 +1133,10 @@ describe('ExternalRenameHandlerComponent', () => {
     it('should report every mapped entry below a removed top-level folder, the deepest first', async () => {
       await setup();
       hoisted.settings.deletionRenameDetectionTimeoutInMilliseconds = 0;
-      const inos = new Map<string, number>([['Top', 1], ['Top/a.md', 2], ['Top/sub', 3], ['Top/sub/b.md', 4], ['Topper.md', 5]]);
+      const inos = new Map<string, bigint>([['Top', 1n], ['Top/a.md', 2n], ['Top/sub', 3n], ['Top/sub/b.md', 4n], ['Topper.md', 5n]]);
       hoisted.pathInoMapStub.getPaths.mockReturnValue([...inos.keys()]);
       hoisted.pathInoMapStub.getIno.mockImplementation((path: string) => inos.get(path) ?? null);
-      hoisted.pathInoMapStub.getPath.mockImplementation((ino: number) => [...inos].find(([, value]) => value === ino)?.[0] ?? null);
+      hoisted.pathInoMapStub.getPath.mockImplementation((ino: bigint) => [...inos].find(([, value]) => value === ino)?.[0] ?? null);
       getWatcherHandler('all')('unlinkDir', 'Top');
       expect(hoisted.pathInoMapStub.deletePath.mock.calls.map(([path]) => path)).toEqual(['Top/sub/b.md', 'Top/a.md', 'Top/sub', 'Top']);
     });
@@ -1152,7 +1152,7 @@ describe('ExternalRenameHandlerComponent', () => {
     it('should delete immediately on unlink when the timeout is zero', async () => {
       await setup();
       hoisted.settings.deletionRenameDetectionTimeoutInMilliseconds = 0;
-      hoisted.pathInoMapStub.getIno.mockReturnValue(600);
+      hoisted.pathInoMapStub.getIno.mockReturnValue(600n);
       hoisted.pathInoMapStub.getPath.mockReturnValue('deleted.md');
       getWatcherHandler('all')('unlink', 'deleted.md');
       expect(hoisted.pathInoMapStub.deletePath).toHaveBeenCalledWith('deleted.md');
@@ -1168,7 +1168,7 @@ describe('ExternalRenameHandlerComponent', () => {
     it('should skip deletion when the path no longer matches the ino', async () => {
       await setup();
       vi.useFakeTimers();
-      hoisted.pathInoMapStub.getIno.mockReturnValue(600);
+      hoisted.pathInoMapStub.getIno.mockReturnValue(600n);
       hoisted.pathInoMapStub.getPath.mockReturnValue('different.md');
       getWatcherHandler('all')('unlink', 'deleted.md');
       vi.advanceTimersByTime(500);
@@ -1184,7 +1184,7 @@ describe('ExternalRenameHandlerComponent', () => {
 
     it('should leave the map alone on a change that kept the inode and the stamp', async () => {
       await setup();
-      hoisted.pathInoMapStub.getIno.mockReturnValue(800);
+      hoisted.pathInoMapStub.getIno.mockReturnValue(800n);
       hoisted.pathInoMapStub.getStamp.mockReturnValue({ mtime: 5000, size: 42 });
       getWatcherHandler('all')('change', 'changed.md', { birthtimeMs: BIRTHTIME_MS, ino: 800, mtimeMs: 5000.2, size: 42 });
       expect(hoisted.pathInoMapStub.set).not.toHaveBeenCalled();
@@ -1194,12 +1194,12 @@ describe('ExternalRenameHandlerComponent', () => {
     // Kept current, the stamp spares the note a `stat` at the next start.
     it('should record the new stamp of an edit that kept the inode', async () => {
       await setup();
-      hoisted.pathInoMapStub.getIno.mockReturnValue(800);
+      hoisted.pathInoMapStub.getIno.mockReturnValue(800n);
       hoisted.pathInoMapStub.getStamp.mockReturnValue({ mtime: 5000, size: 42 });
       getWatcherHandler('all')('change', 'changed.md', { birthtimeMs: BIRTHTIME_MS, ino: 800, mtimeMs: 6000, size: 50 });
       expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith({
         birthtimeMs: BIRTHTIME_MS,
-        ino: 800,
+        ino: 800n,
         path: 'changed.md',
         stamp: { mtime: 6000, size: 50 }
       });
@@ -1211,7 +1211,7 @@ describe('ExternalRenameHandlerComponent', () => {
       getWatcherHandler('all')('add', 'new.md', { birthtimeMs: BigInt(BIRTHTIME_MS), ino: 900n, mtimeMs: 5000n, mtimeNs: 5_000_600_000n, size: 42n });
       expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith({
         birthtimeMs: BIRTHTIME_MS,
-        ino: 900,
+        ino: 900n,
         path: 'new.md',
         stamp: { mtime: 5001, size: 42 }
       });
@@ -1220,16 +1220,16 @@ describe('ExternalRenameHandlerComponent', () => {
     it('should record no stamp for a folder', async () => {
       await setup();
       getWatcherHandler('all')('addDir', 'folder', { birthtimeMs: BIRTHTIME_MS, ino: 901, mtimeMs: 5000, size: 0 });
-      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith({ birthtimeMs: BIRTHTIME_MS, ino: 901, path: 'folder', stamp: undefined });
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith({ birthtimeMs: BIRTHTIME_MS, ino: 901n, path: 'folder', stamp: undefined });
     });
 
     // Regression test: a save that renames a temp file over the note gives it a new inode, reported as a `change`. The map
     // kept the old one, so the note's next external rename arrived as an `add` of an unknown inode: a delete plus a create.
     it('should record the new inode of a note a save replaced, so its next rename is still a rename', async () => {
       await setup();
-      hoisted.pathInoMapStub.getIno.mockReturnValue(800);
+      hoisted.pathInoMapStub.getIno.mockReturnValue(800n);
       getWatcherHandler('all')('change', 'keep.md', { birthtimeMs: BIRTHTIME_MS + 0.75, ino: 801n, mtimeMs: 5000n, mtimeNs: 5_000_000_000n, size: 42n });
-      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith({ birthtimeMs: BIRTHTIME_MS, ino: 801, path: 'keep.md', stamp: { mtime: 5000, size: 42 } });
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith({ birthtimeMs: BIRTHTIME_MS, ino: 801n, path: 'keep.md', stamp: { mtime: 5000, size: 42 } });
       expect(originalOnFileChangeSpy).toHaveBeenCalledWith('keep.md');
     });
 
