@@ -56,6 +56,7 @@ vi.mock('chokidar', () => ({
     class MockFSWatcher implements WatcherMock {
       public add = vi.fn((): this => this);
       public close = vi.fn((): Promise<void> => noopAsync());
+      public readonly handler = {};
       public readonly handlers = new Map<string, Handler>();
       public on = vi.fn(($event: string, handler: Handler): this => {
         this.handlers.set($event, handler);
