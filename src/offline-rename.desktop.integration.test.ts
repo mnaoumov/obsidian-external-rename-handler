@@ -212,8 +212,8 @@ describe('Renames made while the plugin was not running', () => {
     await writeFile(getFullPath(ORIGINAL_NOTE_PATH), 'legacy content', 'utf-8');
     await waitForVaultToSee(ORIGINAL_NOTE_PATH, true);
     await setPluginEnabled(false);
-    const rootStats = await stat(getFullPath(''));
-    const noteStats = await stat(getFullPath(ORIGINAL_NOTE_PATH));
+    const rootStats = await stat(getFullPath(''), { bigint: true });
+    const noteStats = await stat(getFullPath(ORIGINAL_NOTE_PATH), { bigint: true });
     await rename(getFullPath(ORIGINAL_NOTE_PATH), getFullPath(RENAMED_NOTE_PATH));
     await waitForVaultToSee(RENAMED_NOTE_PATH, true);
     await waitForVaultToSee(ORIGINAL_NOTE_PATH, false);
@@ -252,7 +252,9 @@ describe('Renames made while the plugin was not running', () => {
             const store = transaction.objectStore('path-ino');
             store.clear();
             for (const entry of entries) {
-              store.put(entry);
+              // The old versions stored a plain number. One above 2^53 is dropped as not exact, so such an inode is kept whole.
+              const plainIno = Number(entry.ino);
+              store.put({ ...entry, ino: Number.isSafeInteger(plainIno) ? plainIno : BigInt(entry.ino) });
             }
             transaction.addEventListener('complete', () => {
               database.close();
@@ -267,8 +269,8 @@ describe('Renames made while the plugin was not running', () => {
       },
       input: {
         entries: [
-          { birthtimeMs: Math.trunc(rootStats.birthtimeMs), ino: rootStats.ino, path: '/' },
-          { birthtimeMs: Math.trunc(noteStats.birthtimeMs), ino: noteStats.ino, path: ORIGINAL_NOTE_PATH }
+          { birthtimeMs: Number(rootStats.birthtimeMs), ino: String(rootStats.ino), path: '/' },
+          { birthtimeMs: Number(noteStats.birthtimeMs), ino: String(noteStats.ino), path: ORIGINAL_NOTE_PATH }
         ]
       },
       vaultPath: getTemporaryVault().path

@@ -267,6 +267,42 @@ it('persists inode reassignment accepted during open without retaining the previ
   await reopened.disposeAsync();
 });
 
+// Regression test: as plain numbers these two inodes are one, so the second note pushed the first out of the map.
+it('keeps neighboring inodes above 2^53 apart, in memory and after reopening', async () => {
+  const app = strictProxy<App>({ appId: 'alpha' });
+  const firstIno = 2n ** 60n;
+  const secondIno = firstIno + 1n;
+  expect(Number(firstIno)).toBe(Number(secondIno));
+  const map = new PathInoMap();
+  await map.init(app);
+  map.set({ birthtimeMs: 10, ino: firstIno, path: 'alpha.md' });
+  map.set({ birthtimeMs: 10, ino: secondIno, path: 'bravo.md' });
+  expect(map.getPaths()).toEqual(['alpha.md', 'bravo.md']);
+  await map.disposeAsync();
+  const reopened = new PathInoMap();
+  await reopened.init(app);
+  expect(reopened.getPath(firstIno)).toBe('alpha.md');
+  expect(reopened.getPath(secondIno)).toBe('bravo.md');
+  await reopened.disposeAsync();
+});
+
+it('drops a stored plain inode above 2^53, which was rounded when it was written', async () => {
+  const app = strictProxy<App>({ appId: 'alpha' });
+  const local = await LocalDataStore.open({ factory: window.indexedDB, pluginId: 'external-rename-handler', storeId: 'path-ino-v1', vaultId: app.appId });
+  await local.commit({
+    entries: [
+      ['legacy-import-v1', true],
+      ['path:alpha.md', { ino: 2 ** 60, path: 'alpha.md' }],
+      ['path:bravo.md', { ino: 43, path: 'bravo.md' }]
+    ]
+  });
+  local.close();
+  const map = new PathInoMap();
+  await map.init(app);
+  expect(map.getPaths()).toEqual(['bravo.md']);
+  await map.disposeAsync();
+});
+
 async function seedLegacy(app: App): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const request = window.indexedDB.open(`${app.appId}/external-rename-handler`, 1);

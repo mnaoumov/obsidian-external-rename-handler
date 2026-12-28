@@ -3,7 +3,10 @@ import type {
   PluginNoticeComponent,
   PluginNoticeComponentDelayedNotice
 } from '@mnaoumov/obsidian-lib/components/plugin-notice-component';
-import type { Stats } from 'node:fs';
+import type {
+  BigIntStats,
+  Stats
+} from 'node:fs';
 import type {
   App as AppOriginal,
   FileSystemAdapter as FileSystemAdapterOriginal,
@@ -109,6 +112,10 @@ interface StartedWatch {
   readonly watcher: WatcherMock;
 }
 
+interface StatSyncOptions {
+  readonly bigint: true;
+}
+
 interface TestAdapter {
   readonly basePath: string;
   readonly files: Record<string, FileEntry>;
@@ -133,6 +140,7 @@ interface WatcherMock {
 // --- Hoisted shared state ---
 
 const hoisted = vi.hoisted(() => {
+  type StatResult = Partial<Pick<Stats, 'mtimeMs' | 'size'>> & Pick<BigIntStats, 'ino'> & Pick<Stats, 'birthtimeMs'>;
   const pathInoMapStub: PathInoMapStub = {
     clear: vi.fn(),
     deletePath: vi.fn(),
@@ -159,13 +167,19 @@ const hoisted = vi.hoisted(() => {
     doesNativeWatcherSeeNewEntries: vi.fn((_parentPath: string): Promise<boolean> => Promise.resolve(true)),
     pathInoMapStub,
     settings,
-    stat: vi.fn<(path: string) => Promise<Partial<Pick<Stats, 'mtimeMs' | 'size'>> & Pick<Stats, 'birthtimeMs' | 'ino'>>>(() => Promise.resolve({ birthtimeMs: 0, ino: ROOT_INO })),
+    stat: vi.fn<(path: string) => Promise<StatResult>>(() => Promise.resolve({ birthtimeMs: 0, ino: ROOT_INO })),
+    statSync: vi.fn<(path: string, options: StatSyncOptions) => StatResult>(),
     watchers: [] as StartedWatch[],
     watchVault: vi.fn()
   };
 });
 
 // --- Allowed mocks: non obsidian-lib / non test-mocks modules ---
+
+vi.mock('node:fs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:fs')>()),
+  statSync: hoisted.statSync
+}));
 
 vi.mock('node:fs/promises', () => {
   const mock = { stat: hoisted.stat };
@@ -545,7 +559,7 @@ describe('ExternalRenameHandlerComponent', () => {
       loadedFiles = [castTo<TAbstractFile>({ path: normalizedPath })];
       hoisted.stat.mockResolvedValue({ birthtimeMs: 0, ino: 200n });
       await createReadyComponent();
-      expect(hoisted.stat).toHaveBeenCalledWith(`/test-vault/${realPath}`);
+      expect(hoisted.stat).toHaveBeenCalledWith(`/test-vault/${realPath}`, { bigint: true });
       expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 200n, path: normalizedPath }));
     });
 
@@ -613,7 +627,7 @@ describe('ExternalRenameHandlerComponent', () => {
         { birthtimeMs: BIRTHTIME_MS, ino: 1n, path: 'old-folder' },
         { birthtimeMs: BIRTHTIME_MS, ino: 2n, path: 'old-folder/note.md' }
       ]);
-      hoisted.stat.mockImplementation((path: string) => Promise.resolve({ birthtimeMs: BIRTHTIME_MS, ino: path.endsWith('note.md') ? 2n : (path.endsWith('new-folder') ? 1 : ROOT_INO) }));
+      hoisted.stat.mockImplementation((path: string) => Promise.resolve({ birthtimeMs: BIRTHTIME_MS, ino: path.endsWith('note.md') ? 2n : (path.endsWith('new-folder') ? 1n : ROOT_INO) }));
       await createReadyComponent();
       expect(triggerMock.mock.calls).toEqual([['rename', folder, 'old-folder'], ['rename', file, 'old-folder/note.md']]);
       expect(showNoticeMock).toHaveBeenCalledWith('Detected 2 renames made while Obsidian was closed or starting.');
@@ -880,7 +894,7 @@ describe('ExternalRenameHandlerComponent', () => {
         loadedFiles = loadedFiles.filter((file) => file.path !== OLD_PATH);
       };
       await createReadyComponent();
-      expect(hoisted.stat).toHaveBeenCalledWith(`/test-vault/${OLD_PATH}`);
+      expect(hoisted.stat).toHaveBeenCalledWith(`/test-vault/${OLD_PATH}`, { bigint: true });
       expect(consoleErrorSpy).not.toHaveBeenCalled();
       expect(hoisted.pathInoMapStub.getPaths()).toEqual([FIRST_PATH, 'last.md']);
       expect(hoisted.watchVault).toHaveBeenCalled();
@@ -977,7 +991,17 @@ describe('ExternalRenameHandlerComponent', () => {
   describe('handleWatcherEvent', () => {
     const BIRTHTIME_MS = 1234;
 
+    // An inode a plain number cannot hold.
+    const UNSAFE_INO = 2n ** 60n + 1n;
+
+    function mockMissingFile(): void {
+      hoisted.statSync.mockImplementation(() => {
+        throw new Error('ENOENT: stat');
+      });
+    }
+
     async function setup(): Promise<void> {
+      hoisted.statSync.mockReset();
       await createReadyComponent();
     }
 
@@ -1062,14 +1086,40 @@ describe('ExternalRenameHandlerComponent', () => {
       expect(originalOnFileChangeSpy).toHaveBeenCalledWith(realPath);
     });
 
-    // The polling backend of `chokidar` 6 reports a bigint inode, while the map holds the plain number `stat` returns.
-    it('should match a bigint inode against the number one the map holds', async () => {
+    // A directory scan of `chokidar` 6 reports a bigint inode, and its other events a plain one.
+    it('should match a bigint inode as it is', async () => {
       await setup();
       hoisted.pathInoMapStub.getPath.mockReturnValue('old.md');
       getWatcherHandler('all')('add', 'renamed.md', { ino: 500n });
       expect(hoisted.pathInoMapStub.getPath).toHaveBeenCalledWith(500n);
       expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: 500n, path: 'renamed.md' }));
       expect(hoisted.pathInoMapStub.deletePath).toHaveBeenCalledWith('old.md');
+    });
+
+    // Regression test: NTFS inodes above 2^53 are rounded in a plain `Stats`, so neighboring notes shared one, and all but
+    // one of them dropped out of the map.
+    it('should look at the file again when the plain inode of an add is not exact', async () => {
+      await setup();
+      hoisted.statSync.mockReturnValue({ birthtimeMs: BIRTHTIME_MS, ino: UNSAFE_INO });
+      getWatcherHandler('all')('add', 'new.md', { birthtimeMs: BIRTHTIME_MS, ino: Number(UNSAFE_INO) });
+      expect(hoisted.statSync).toHaveBeenCalledWith(join('/test-vault', 'new.md'), { bigint: true });
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: UNSAFE_INO, path: 'new.md' }));
+      expect(originalOnFileChangeSpy).toHaveBeenCalledWith('new.md');
+    });
+
+    it('should not look at the file again when the bigint inode of an add is above 2^53', async () => {
+      await setup();
+      getWatcherHandler('all')('add', 'new.md', { birthtimeMs: BIRTHTIME_MS, ino: UNSAFE_INO });
+      expect(hoisted.statSync).not.toHaveBeenCalled();
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith(expect.objectContaining({ ino: UNSAFE_INO, path: 'new.md' }));
+    });
+
+    it('should leave an add to the original onFileChange when the file has moved on already', async () => {
+      await setup();
+      mockMissingFile();
+      getWatcherHandler('all')('add', 'new.md', { birthtimeMs: BIRTHTIME_MS, ino: Number(UNSAFE_INO) });
+      expect(hoisted.pathInoMapStub.set).not.toHaveBeenCalled();
+      expect(originalOnFileChangeSpy).toHaveBeenCalledWith('new.md');
     });
 
     it('should handle a rename whose birth time matches the stored one', async () => {
@@ -1165,6 +1215,16 @@ describe('ExternalRenameHandlerComponent', () => {
       expect(hoisted.pathInoMapStub.deletePath).not.toHaveBeenCalled();
     });
 
+    // Regression test: the map holds one path per inode, so it lacks all but one name of a hard-linked file. The unlink of
+    // such a name was reported to nobody, and the vault kept the deleted note.
+    it('should report the unlink of a path the map lacks but the vault still has', async () => {
+      await setup();
+      loadedFiles = [castTo<TAbstractFile>({ path: 'unmapped.md' })];
+      getWatcherHandler('all')('unlink', 'unmapped.md');
+      expect(hoisted.pathInoMapStub.deletePath).not.toHaveBeenCalled();
+      expect(originalOnFileChangeSpy).toHaveBeenCalledExactlyOnceWith('unmapped.md');
+    });
+
     it('should skip deletion when the path no longer matches the ino', async () => {
       await setup();
       vi.useFakeTimers();
@@ -1206,6 +1266,35 @@ describe('ExternalRenameHandlerComponent', () => {
     });
 
     // A bigint `mtimeMs` is truncated, so the stamp is rounded from the nanoseconds, as Obsidian rounds the plain one.
+    it('should not look at the file again on a change that kept an inode above 2^53 and the stamp', async () => {
+      await setup();
+      hoisted.pathInoMapStub.getIno.mockReturnValue(UNSAFE_INO);
+      hoisted.pathInoMapStub.getStamp.mockReturnValue({ mtime: 5000, size: 42 });
+      getWatcherHandler('all')('change', 'changed.md', { birthtimeMs: BIRTHTIME_MS, ino: Number(UNSAFE_INO), mtimeMs: 5000, size: 42 });
+      expect(hoisted.statSync).not.toHaveBeenCalled();
+      expect(hoisted.pathInoMapStub.set).not.toHaveBeenCalled();
+    });
+
+    it('should record the exact inode of a changed file whose plain one is not exact', async () => {
+      await setup();
+      hoisted.statSync.mockReturnValue({ birthtimeMs: BIRTHTIME_MS, ino: UNSAFE_INO, mtimeMs: 6000, size: 50 });
+      getWatcherHandler('all')('change', 'changed.md', { birthtimeMs: BIRTHTIME_MS, ino: Number(UNSAFE_INO), mtimeMs: 6000, size: 50 });
+      expect(hoisted.pathInoMapStub.set).toHaveBeenCalledWith({
+        birthtimeMs: BIRTHTIME_MS,
+        ino: UNSAFE_INO,
+        path: 'changed.md',
+        stamp: { mtime: 6000, size: 50 }
+      });
+    });
+
+    it('should leave the map alone when a changed file has moved on already', async () => {
+      await setup();
+      mockMissingFile();
+      getWatcherHandler('all')('change', 'changed.md', { birthtimeMs: BIRTHTIME_MS, ino: Number(UNSAFE_INO), mtimeMs: 6000, size: 50 });
+      expect(hoisted.pathInoMapStub.set).not.toHaveBeenCalled();
+      expect(originalOnFileChangeSpy).toHaveBeenCalledWith('changed.md');
+    });
+
     it('should round a bigint modification time from its nanoseconds', async () => {
       await setup();
       getWatcherHandler('all')('add', 'new.md', { birthtimeMs: BigInt(BIRTHTIME_MS), ino: 900n, mtimeMs: 5000n, mtimeNs: 5_000_600_000n, size: 42n });
