@@ -1,10 +1,15 @@
 import {
   mkdir,
+  mkdtemp,
   rename,
   rm,
+  stat,
   writeFile
 } from 'node:fs/promises';
-import { join } from 'node:path';
+import {
+  dirname,
+  join
+} from 'node:path';
 import { evalInObsidian } from 'obsidian-integration-testing';
 import { getTemporaryVault } from 'obsidian-integration-testing/vitest-global-setup-plugin';
 import {
@@ -225,8 +230,60 @@ async function waitForVaultToSee(path: string, shouldExist: boolean): Promise<vo
 const BURST_NOTE_COUNT = 300;
 const BURST_FOLDER_PATH = 'external-change-detection-burst';
 
-function getBurstNotePath(prefix: string, index: number): string {
-  return `${BURST_FOLDER_PATH}/${prefix}-${String(index).padStart(4, '0')}.md`;
+/*
+ * NTFS keeps a reuse counter of the file record in the upper 16 bits of the inode, so a record reused 32 times gives one
+ * above 2^53. Measured on a disk with none, 20 rounds of creating and deleting 400 files made 87 of 300 new files collide.
+ */
+const INODE_RAISING_FILE_COUNT = 400;
+const MAX_INODE_RAISING_ROUND_COUNT = 100;
+const MIN_INODE_COLLISION_COUNT = 20;
+
+async function countRoundedInodeCollisions(fullPaths: readonly string[]): Promise<number> {
+  const allStats = await Promise.all(fullPaths.map((fullPath) => stat(fullPath, { bigint: true })));
+  return allStats.length - new Set(allStats.map(({ ino }) => Number(ino))).size;
+}
+
+async function doesVolumeReachRoundedInodes(): Promise<boolean> {
+  // Beside the vault, so on its volume, and unseen by the plugin.
+  const folderPath = await mkdtemp(join(dirname(getTemporaryVault().path), 'raise-inodes-'));
+  const fullPaths = Array.from({ length: INODE_RAISING_FILE_COUNT }, (_, index) => join(folderPath, String(index)));
+  try {
+    for (let round = 0; round < MAX_INODE_RAISING_ROUND_COUNT; round++) {
+      for (const fullPath of fullPaths) {
+        await writeFile(fullPath, '');
+      }
+      const collisionCount = await countRoundedInodeCollisions(fullPaths);
+      for (const fullPath of fullPaths) {
+        await rm(fullPath);
+      }
+      if (collisionCount >= MIN_INODE_COLLISION_COUNT) {
+        return true;
+      }
+    }
+    return false;
+  } finally {
+    await rm(folderPath, { force: true, recursive: true });
+  }
+}
+
+function getBurstNotePaths(prefix: string): string[] {
+  return Array.from({ length: BURST_NOTE_COUNT }, (_, index) => `${BURST_FOLDER_PATH}/${prefix}-${String(index).padStart(4, '0')}.md`);
+}
+
+async function renameBurstNotes(): Promise<void> {
+  const oldPaths = getBurstNotePaths('old');
+  const newPaths = getBurstNotePaths('new');
+  try {
+    for (const [index, oldPath] of oldPaths.entries()) {
+      await rename(getFullPath(oldPath), getFullPath(newPaths[index] ?? ''));
+    }
+
+    await waitForVaultToSeeAll(newPaths, true);
+    await waitForVaultToSeeAll(oldPaths, false);
+  } finally {
+    await rm(getFullPath(BURST_FOLDER_PATH), { force: true, recursive: true });
+    await waitForVaultToSee(BURST_FOLDER_PATH, false);
+  }
 }
 
 async function waitForVaultToSeeAll(paths: readonly string[], shouldExist: boolean): Promise<void> {
@@ -306,6 +363,15 @@ async function startRecordingRawEvents(): Promise<void> {
     input: { pluginId: PLUGIN_ID },
     vaultPath: getTemporaryVault().path
   });
+}
+
+async function writeBurstNotes(): Promise<void> {
+  const paths = getBurstNotePaths('old');
+  await mkdir(getFullPath(BURST_FOLDER_PATH), { recursive: true });
+  for (const path of paths) {
+    await writeExternally(path, INITIAL_CONTENT);
+  }
+  await waitForVaultToSeeAll(paths, true);
 }
 
 async function writeExternally(path: string, content: string): Promise<void> {
@@ -393,27 +459,23 @@ describe.each(BACKENDS)('External change detection on the $backend backend', ({ 
   });
 
   it('should reflect every note of a burst of external renames', async () => {
-    const indices = Array.from({ length: BURST_NOTE_COUNT }, (_, index) => index);
-    const oldPaths = indices.map((index) => getBurstNotePath('old', index));
-    const newPaths = indices.map((index) => getBurstNotePath('new', index));
+    await writeBurstNotes();
+    await renameBurstNotes();
+  });
 
-    await mkdir(getFullPath(BURST_FOLDER_PATH), { recursive: true });
-    for (const path of oldPaths) {
-      await writeExternally(path, INITIAL_CONTENT);
+  /*
+   * Regression test: a plain-number inode above 2^53 is rounded, so neighboring notes shared one, all but one of them
+   * dropped out of the plugin's map, and the vault kept their old names for good. The case above meets such inodes only on
+   * a disk that has reused its file records often enough, so this one makes the disk reuse them first. Without the fix 1 to
+   * 13 of 300 old names stayed in most runs, though not in every one, so the unit tests guard the logic itself.
+   */
+  it.skipIf(process.platform !== 'win32')('should reflect every note of a burst whose inodes a plain number cannot tell apart', async ({ skip }) => {
+    if (!await doesVolumeReachRoundedInodes()) {
+      skip('The volume of the vault gave out no such inodes in time, or never does, as when it is not NTFS.');
     }
-    await waitForVaultToSeeAll(oldPaths, true);
-
-    try {
-      for (const [index, oldPath] of oldPaths.entries()) {
-        await rename(getFullPath(oldPath), getFullPath(newPaths[index] ?? ''));
-      }
-
-      await waitForVaultToSeeAll(newPaths, true);
-      await waitForVaultToSeeAll(oldPaths, false);
-    } finally {
-      await rm(getFullPath(BURST_FOLDER_PATH), { force: true, recursive: true });
-      await waitForVaultToSee(BURST_FOLDER_PATH, false);
-    }
+    await writeBurstNotes();
+    expect(await countRoundedInodeCollisions(getBurstNotePaths('old').map((path) => getFullPath(path)))).toBeGreaterThan(0);
+    await renameBurstNotes();
   });
 
   // Nothing watches a dot folder any more, so a burst under `.git` never reaches a watcher, let alone overflows one. The

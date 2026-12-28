@@ -24,6 +24,7 @@ import {
 import { toPosixPath } from '@mnaoumov/typescript-lib/path';
 import { ensureNonNullable } from '@mnaoumov/typescript-lib/type-guards';
 import { getDataAdapterEx } from '@obsidian-typings/obsidian-public-latest/implementations';
+import { statSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
@@ -62,7 +63,7 @@ interface ExternalRenameHandlerComponentConstructorParams {
 }
 
 interface ExternalRenameHandlerComponentHandleDeletionParams {
-  readonly ino: number;
+  readonly ino: bigint;
   readonly path: string;
   readonly realPath: string;
 }
@@ -90,6 +91,12 @@ interface ExternalRenameHandlerComponentIndexFilesChangedDuringWalkParams {
   readonly listedPaths: ReadonlyMap<TAbstractFile, string>;
   // The renames found so far, to which the ones found here are added.
   readonly offlineRenames: OfflineRename[];
+}
+
+interface ExternalRenameHandlerComponentRefreshChangedFileParams {
+  readonly path: string;
+  readonly realPath: string;
+  readonly watcherStats: BigIntStats | Stats;
 }
 
 interface OfflineRename {
@@ -144,7 +151,7 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
       return;
     }
     const rootIno = this.pathInoMap.getIno('/');
-    const rootStats = await stat(this.fileSystemAdapter.basePath);
+    const rootStats = await stat(this.fileSystemAdapter.basePath, { bigint: true });
     if (rootIno !== rootStats.ino) {
       this.pathInoMap.clear();
     }
@@ -256,6 +263,29 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
   }
 
   /**
+   * Makes sure the inode of a watcher event is exact.
+   *
+   * NTFS inodes are 64-bit, with a reuse counter in the upper 16 bits, so on a disk in use many are above 2^53. A plain
+   * `Stats` rounds those to the nearest number, which neighboring files then share: 60 of 300 notes created in a row did.
+   * `chokidar` hands over a plain one for every change that does not come from a directory scan, so the file is looked at
+   * once more. That is synchronous, or the event would lose its place among the others.
+   *
+   * @param realPath - The on-disk path, relative to the vault root.
+   * @param stats - The stats the watcher reported.
+   * @returns The stats with an exact inode, or `null` when the file cannot be looked at, as when it has moved on already.
+   */
+  private getExactStats(realPath: string, stats: BigIntStats | Stats): BigIntStats | null | Stats {
+    if (typeof stats.ino === 'bigint' || Number.isSafeInteger(stats.ino)) {
+      return stats;
+    }
+    try {
+      return statSync(join(this.fileSystemAdapter.basePath, realPath), { bigint: true });
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Finds the path a file had before it was renamed or moved while Obsidian was closed.
    *
    * Obsidian builds its vault from the disk at startup, so such a file simply exists at its new path, and the links to
@@ -265,7 +295,7 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
    * @param stats - The stats of that file.
    * @returns The old path, or `null` when the file is not a clean offline rename.
    */
-  private getOfflineRenameOldPath(path: string, stats: Stats): null | string {
+  private getOfflineRenameOldPath(path: string, stats: BigIntStats): null | string {
     const oldPath = this.pathInoMap.getPath(stats.ino);
     // The old path still taken means a hard link, or a new file created where the renamed one used to be. Either way
     // the links to the old path still resolve, and there is nothing to report.
@@ -318,7 +348,7 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
   }
 
   private handleWatcherEvent(params: ExternalRenameHandlerComponentHandleWatcherEventParams): void {
-    const { event: $event, stats } = params;
+    const { event: $event } = params;
     // The watcher reports the real on-disk path, which can be decomposed (NFD). The map, `adapter.files` and the vault are
     // keyed by the normalized path, as Obsidian's own indexing keys them, while the original `onFileChange` takes the real
     // one and normalizes it itself.
@@ -336,12 +366,12 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
         if (path === '/') {
           return;
         }
+        const stats = params.stats && this.getExactStats(realPath, params.stats);
         if (!stats) {
           this.originalOnFileChange(realPath);
           return;
         }
-        // The map holds the plain-number inode `stat` returns, and a bigint one never equals it.
-        const ino = Number(stats.ino);
+        const ino = BigInt(stats.ino);
         const oldPath = this.pathInoMap.getPath(ino);
 
         if (oldPath === path) {
@@ -371,8 +401,8 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
         break;
       }
       case 'change': {
-        if (stats) {
-          this.refreshChangedFile(path, stats);
+        if (params.stats) {
+          this.refreshChangedFile({ path, realPath, watcherStats: params.stats });
         }
         this.originalOnFileChange(realPath);
         break;
@@ -400,11 +430,11 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
       return;
     }
 
-    let stats: Stats;
+    let stats: BigIntStats;
     try {
       // `getFullPath`, never `getFullRealPath`: `file.path` is normalized (NFC), and only `getFullPath` maps it back to
       // the real on-disk name. A decomposed (NFD) name would otherwise point at a file that does not exist.
-      stats = await stat(this.fileSystemAdapter.getFullPath(path));
+      stats = await stat(this.fileSystemAdapter.getFullPath(path), { bigint: true });
     } catch (error) {
       if (!isFileNotFoundError(error)) {
         throw error;
@@ -479,14 +509,18 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
       && (!(file instanceof TFile) || isSameStamp(this.pathInoMap.getStamp(file.path), file.stat));
   }
 
-  private refreshChangedFile(path: string, stats: BigIntStats | Stats): void {
+  private refreshChangedFile(params: ExternalRenameHandlerComponentRefreshChangedFileParams): void {
+    const { path, realPath, watcherStats } = params;
     // A save that writes a temp file and renames it over the note gives the note a new inode, which `atomic` reports as a
     // `change`. Left stale, the old inode turns the note's next external rename into a delete plus a create. The stamp is
     // kept current too, so the next start does not stat the note again.
-    const ino = Number(stats.ino);
-    const stamp = toFileStamp(stats);
-    if (this.pathInoMap.getIno(path) !== ino || !isSameStamp(this.pathInoMap.getStamp(path), stamp)) {
-      this.pathInoMap.set({ birthtimeMs: toBirthtimeMs(stats), ino, path, stamp });
+    const knownIno = this.pathInoMap.getIno(path);
+    if (knownIno !== null && Number(knownIno) === Number(watcherStats.ino) && isSameStamp(this.pathInoMap.getStamp(path), toFileStamp(watcherStats))) {
+      return;
+    }
+    const stats = this.getExactStats(realPath, watcherStats);
+    if (stats) {
+      this.pathInoMap.set({ birthtimeMs: toBirthtimeMs(stats), ino: BigInt(stats.ino), path, stamp: toFileStamp(stats) });
     }
   }
 
@@ -595,6 +629,11 @@ export class ExternalRenameHandlerComponent extends LayoutReadyComponent {
   private scheduleDeletion(path: string, realPath: string): void {
     const ino = this.pathInoMap.getIno(path);
     if (ino === null) {
+      // The map keeps one path per inode, so it lacks all but one name of a hard-linked file, and a file that could not be
+      // looked at in time. Nobody else reports that such a path is gone, and the vault would keep it for good.
+      if (this.app.vault.getAbstractFileByPath(path)) {
+        this.originalOnFileChange(realPath);
+      }
       return;
     }
 

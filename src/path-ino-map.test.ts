@@ -50,7 +50,7 @@ describe('PathInoMap', () => {
 
     it('should return undefined for getPath', () => {
       const map = new PathInoMap();
-      expect(map.getPath(123)).toBeNull();
+      expect(map.getPath(123n)).toBeNull();
     });
 
     it('should return empty array for getPaths', () => {
@@ -61,7 +61,7 @@ describe('PathInoMap', () => {
     it('should not throw out of the debounced flush when it runs before init', () => {
       vi.useFakeTimers();
       const map = new PathInoMap();
-      map.set({ birthtimeMs: 0, ino: 1, path: '/test.md' });
+      map.set({ birthtimeMs: 0, ino: 1n, path: '/test.md' });
       // The throw used to escape the debounce as an uncaught error. It is reported through the real `printError` now.
       expect(() => {
         vi.advanceTimersByTime(DEBOUNCE_MS);
@@ -78,91 +78,91 @@ describe('PathInoMap', () => {
     });
 
     it('should set and retrieve path-ino mappings', () => {
-      pathInoMap.set({ birthtimeMs: 0, ino: 100, path: '/test.md' });
-      expect(pathInoMap.getIno('/test.md')).toBe(100);
-      expect(pathInoMap.getPath(100)).toBe('/test.md');
+      pathInoMap.set({ birthtimeMs: 0, ino: 100n, path: '/test.md' });
+      expect(pathInoMap.getIno('/test.md')).toBe(100n);
+      expect(pathInoMap.getPath(100n)).toBe('/test.md');
     });
 
     it('should return all paths', () => {
-      pathInoMap.set({ birthtimeMs: 0, ino: 1, path: '/a.md' });
-      pathInoMap.set({ birthtimeMs: 0, ino: 2, path: '/b.md' });
+      pathInoMap.set({ birthtimeMs: 0, ino: 1n, path: '/a.md' });
+      pathInoMap.set({ birthtimeMs: 0, ino: 2n, path: '/b.md' });
       expect(pathInoMap.getPaths()).toEqual(['/a.md', '/b.md']);
     });
 
     it('should delete a path', () => {
-      pathInoMap.set({ birthtimeMs: 0, ino: 100, path: '/test.md' });
+      pathInoMap.set({ birthtimeMs: 0, ino: 100n, path: '/test.md' });
       pathInoMap.deletePath('/test.md');
       expect(pathInoMap.getIno('/test.md')).toBeNull();
-      expect(pathInoMap.getPath(100)).toBeNull();
+      expect(pathInoMap.getPath(100n)).toBeNull();
     });
 
     it('should clear all entries', () => {
-      pathInoMap.set({ birthtimeMs: 0, ino: 1, path: '/a.md' });
-      pathInoMap.set({ birthtimeMs: 0, ino: 2, path: '/b.md' });
+      pathInoMap.set({ birthtimeMs: 0, ino: 1n, path: '/a.md' });
+      pathInoMap.set({ birthtimeMs: 0, ino: 2n, path: '/b.md' });
       pathInoMap.clear();
       expect(pathInoMap.getPaths()).toEqual([]);
     });
 
     it('should handle rename by replacing old path for same ino', () => {
-      pathInoMap.set({ birthtimeMs: 0, ino: 100, path: '/old.md' });
-      pathInoMap.set({ birthtimeMs: 0, ino: 100, path: '/new.md' });
-      expect(pathInoMap.getPath(100)).toBe('/new.md');
+      pathInoMap.set({ birthtimeMs: 0, ino: 100n, path: '/old.md' });
+      pathInoMap.set({ birthtimeMs: 0, ino: 100n, path: '/new.md' });
+      expect(pathInoMap.getPath(100n)).toBe('/new.md');
       expect(pathInoMap.getIno('/old.md')).toBeNull();
     });
 
     it('should handle set when oldPath equals path', () => {
-      pathInoMap.set({ birthtimeMs: 0, ino: 100, path: '/same.md' });
-      pathInoMap.set({ birthtimeMs: 0, ino: 100, path: '/same.md' });
-      expect(pathInoMap.getPath(100)).toBe('/same.md');
+      pathInoMap.set({ birthtimeMs: 0, ino: 100n, path: '/same.md' });
+      pathInoMap.set({ birthtimeMs: 0, ino: 100n, path: '/same.md' });
+      expect(pathInoMap.getPath(100n)).toBe('/same.md');
     });
 
     it('should keep the birth time of a path', () => {
-      pathInoMap.set({ birthtimeMs: 1234, ino: 100, path: '/test.md' });
+      pathInoMap.set({ birthtimeMs: 1234, ino: 100n, path: '/test.md' });
       expect(pathInoMap.getBirthtime('/test.md')).toBe(1234);
     });
 
     it('should move the birth time with a rename', () => {
-      pathInoMap.set({ birthtimeMs: 1234, ino: 100, path: '/old.md' });
-      pathInoMap.set({ birthtimeMs: 1234, ino: 100, path: '/new.md' });
+      pathInoMap.set({ birthtimeMs: 1234, ino: 100n, path: '/old.md' });
+      pathInoMap.set({ birthtimeMs: 1234, ino: 100n, path: '/new.md' });
       expect(pathInoMap.getBirthtime('/old.md')).toBeNull();
       expect(pathInoMap.getBirthtime('/new.md')).toBe(1234);
     });
 
     it('should forget the birth time of a deleted path', () => {
-      pathInoMap.set({ birthtimeMs: 1234, ino: 100, path: '/test.md' });
+      pathInoMap.set({ birthtimeMs: 1234, ino: 100n, path: '/test.md' });
       pathInoMap.deletePath('/test.md');
       expect(pathInoMap.getBirthtime('/test.md')).toBeNull();
     });
 
     it('should forget every birth time on clear', () => {
-      pathInoMap.set({ birthtimeMs: 1234, ino: 100, path: '/test.md' });
+      pathInoMap.set({ birthtimeMs: 1234, ino: 100n, path: '/test.md' });
       pathInoMap.clear();
       expect(pathInoMap.getBirthtime('/test.md')).toBeNull();
     });
 
     it('should keep the stamp of a file, and move it with a rename', () => {
-      pathInoMap.set({ birthtimeMs: 1234, ino: 100, path: '/old.md', stamp: { mtime: 5000, size: 42 } });
+      pathInoMap.set({ birthtimeMs: 1234, ino: 100n, path: '/old.md', stamp: { mtime: 5000, size: 42 } });
       expect(pathInoMap.getStamp('/old.md')).toEqual({ mtime: 5000, size: 42 });
-      pathInoMap.set({ birthtimeMs: 1234, ino: 100, path: '/new.md', stamp: { mtime: 5000, size: 42 } });
+      pathInoMap.set({ birthtimeMs: 1234, ino: 100n, path: '/new.md', stamp: { mtime: 5000, size: 42 } });
       expect(pathInoMap.getStamp('/old.md')).toBeNull();
       expect(pathInoMap.getStamp('/new.md')).toEqual({ mtime: 5000, size: 42 });
     });
 
     it('should drop the stamp of a path set without one, deleted or cleared', () => {
-      pathInoMap.set({ birthtimeMs: 1234, ino: 100, path: '/a', stamp: { mtime: 5000, size: 42 } });
-      pathInoMap.set({ birthtimeMs: 1234, ino: 100, path: '/a' });
+      pathInoMap.set({ birthtimeMs: 1234, ino: 100n, path: '/a', stamp: { mtime: 5000, size: 42 } });
+      pathInoMap.set({ birthtimeMs: 1234, ino: 100n, path: '/a' });
       expect(pathInoMap.getStamp('/a')).toBeNull();
-      pathInoMap.set({ birthtimeMs: 1234, ino: 101, path: '/b.md', stamp: { mtime: 5000, size: 42 } });
+      pathInoMap.set({ birthtimeMs: 1234, ino: 101n, path: '/b.md', stamp: { mtime: 5000, size: 42 } });
       pathInoMap.deletePath('/b.md');
       expect(pathInoMap.getStamp('/b.md')).toBeNull();
-      pathInoMap.set({ birthtimeMs: 1234, ino: 102, path: '/c.md', stamp: { mtime: 5000, size: 42 } });
+      pathInoMap.set({ birthtimeMs: 1234, ino: 102n, path: '/c.md', stamp: { mtime: 5000, size: 42 } });
       pathInoMap.clear();
       expect(pathInoMap.getStamp('/c.md')).toBeNull();
     });
 
     it('should flush store actions on debounce', () => {
       vi.useFakeTimers();
-      pathInoMap.set({ birthtimeMs: 0, ino: 100, path: '/test.md' });
+      pathInoMap.set({ birthtimeMs: 0, ino: 100n, path: '/test.md' });
       expect(() => {
         vi.advanceTimersByTime(DEBOUNCE_MS);
       }).not.toThrow();
@@ -170,8 +170,8 @@ describe('PathInoMap', () => {
 
     it('should flush rename store actions including old path deletion', () => {
       vi.useFakeTimers();
-      pathInoMap.set({ birthtimeMs: 0, ino: 100, path: '/old.md' });
-      pathInoMap.set({ birthtimeMs: 0, ino: 100, path: '/new.md' });
+      pathInoMap.set({ birthtimeMs: 0, ino: 100n, path: '/old.md' });
+      pathInoMap.set({ birthtimeMs: 0, ino: 100n, path: '/new.md' });
       expect(() => {
         vi.advanceTimersByTime(DEBOUNCE_MS);
       }).not.toThrow();
@@ -179,7 +179,7 @@ describe('PathInoMap', () => {
 
     it('should flush clear and delete store actions', () => {
       vi.useFakeTimers();
-      pathInoMap.set({ birthtimeMs: 0, ino: 1, path: '/a.md' });
+      pathInoMap.set({ birthtimeMs: 0, ino: 1n, path: '/a.md' });
       pathInoMap.deletePath('/a.md');
       pathInoMap.clear();
       expect(() => {
@@ -195,15 +195,15 @@ describe('PathInoMap', () => {
 
       const map1 = new PathInoMap();
       await map1.init(app);
-      map1.set({ birthtimeMs: 0, ino: 42, path: '/existing.md' });
+      map1.set({ birthtimeMs: 0, ino: 42n, path: '/existing.md' });
       await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
 
       vi.useRealTimers();
 
       const map2 = new PathInoMap();
       await map2.init(app);
-      expect(map2.getIno('/existing.md')).toBe(42);
-      expect(map2.getPath(42)).toBe('/existing.md');
+      expect(map2.getIno('/existing.md')).toBe(42n);
+      expect(map2.getPath(42n)).toBe('/existing.md');
     });
 
     it('should load the persisted birth time', async () => {
@@ -212,7 +212,7 @@ describe('PathInoMap', () => {
 
       const map1 = new PathInoMap();
       await map1.init(app);
-      map1.set({ birthtimeMs: 1234, ino: 42, path: '/existing.md' });
+      map1.set({ birthtimeMs: 1234, ino: 42n, path: '/existing.md' });
       await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
 
       vi.useRealTimers();
@@ -228,8 +228,8 @@ describe('PathInoMap', () => {
 
       const map1 = new PathInoMap();
       await map1.init(app);
-      map1.set({ birthtimeMs: 1234, ino: 42, path: '/existing.md', stamp: { mtime: 5000, size: 42 } });
-      map1.set({ birthtimeMs: 1234, ino: 43, path: '/folder' });
+      map1.set({ birthtimeMs: 1234, ino: 42n, path: '/existing.md', stamp: { mtime: 5000, size: 42 } });
+      map1.set({ birthtimeMs: 1234, ino: 43n, path: '/folder' });
       await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
 
       vi.useRealTimers();
@@ -262,7 +262,7 @@ describe('PathInoMap', () => {
 
       const map = new PathInoMap();
       await map.init(app);
-      expect(map.getIno('/legacy.md')).toBe(42);
+      expect(map.getIno('/legacy.md')).toBe(42n);
       expect(map.getBirthtime('/legacy.md')).toBeNull();
       expect(map.getStamp('/legacy.md')).toBeNull();
       map.dispose();
@@ -275,7 +275,7 @@ describe('PathInoMap', () => {
       const app = createUniqueApp();
 
       const map = new PathInoMap();
-      map.set({ birthtimeMs: 0, ino: 1, path: '/queued-before-init.md' });
+      map.set({ birthtimeMs: 0, ino: 1n, path: '/queued-before-init.md' });
       // The flush fails - there is no connection yet - and must NOT discard the action.
       vi.advanceTimersByTime(DEBOUNCE_MS);
 
@@ -286,7 +286,7 @@ describe('PathInoMap', () => {
 
       const reopened = new PathInoMap();
       await reopened.init(app);
-      expect(reopened.getIno('/queued-before-init.md')).toBe(1);
+      expect(reopened.getIno('/queued-before-init.md')).toBe(1n);
       reopened.dispose();
     });
 
@@ -296,7 +296,7 @@ describe('PathInoMap', () => {
 
       const map = new PathInoMap();
       await map.init(app);
-      map.set({ birthtimeMs: 0, ino: 7, path: '/pending.md' });
+      map.set({ birthtimeMs: 0, ino: 7n, path: '/pending.md' });
       map.dispose();
 
       // The debouncer is cancelled, so nothing fires into the closed connection.
@@ -308,7 +308,7 @@ describe('PathInoMap', () => {
 
       const reopened = new PathInoMap();
       await reopened.init(app);
-      expect(reopened.getIno('/pending.md')).toBe(7);
+      expect(reopened.getIno('/pending.md')).toBe(7n);
       reopened.dispose();
     });
 
@@ -322,7 +322,7 @@ describe('PathInoMap', () => {
       map.dispose();
 
       // A store action arriving after teardown is dropped rather than queued against a closed connection.
-      map.set({ birthtimeMs: 0, ino: 9, path: '/after-dispose.md' });
+      map.set({ birthtimeMs: 0, ino: 9n, path: '/after-dispose.md' });
       expect(() => {
         vi.advanceTimersByTime(DEBOUNCE_MS);
       }).not.toThrow();
