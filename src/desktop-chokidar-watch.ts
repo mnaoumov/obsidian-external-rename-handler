@@ -10,6 +10,8 @@ import {
   setTimeout as setNodeTimeout
 } from 'node:timers';
 
+import { replaceRecursiveRescan } from './desktop-recursive-rescan.ts';
+
 type WatchOptions = ChokidarOptions;
 
 class NodeSchedulerTimer implements SchedulerTimer {
@@ -46,12 +48,15 @@ const NODE_TIMERS_SCHEDULER: Scheduler = {
 };
 
 /**
- * `chokidar`'s `watch`, on a scheduler that works inside the app's renderer.
+ * `chokidar`'s `watch`, on a scheduler that works inside the app's renderer, and with a rescan that does not block
+ * its main thread.
  *
  * @param paths - The paths to watch.
  * @param options - The `chokidar` options.
  * @returns The watcher.
  */
 export function watch(paths: string | string[], options: WatchOptions): FSWatcher {
-  return new FSWatcher(options, NODE_TIMERS_SCHEDULER).add(paths);
+  const watcher = new FSWatcher(options, NODE_TIMERS_SCHEDULER);
+  replaceRecursiveRescan(watcher);
+  return watcher.add(paths);
 }
