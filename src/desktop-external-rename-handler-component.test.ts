@@ -649,9 +649,12 @@ describe('ExternalRenameHandlerComponent', () => {
       component.load();
       isLayoutReady = true;
       capturedLayoutReadyCallback?.();
-      // Not `flush()`: the layout-ready work is parked on the cache on purpose, so waiting for it would never end.
-      await sleep(50);
-      expect(markCacheClean).toBeDefined();
+      // Not `flush()`: the layout-ready work is parked on the cache on purpose, so waiting for it would never end. Not a fixed delay
+      // either: on a busy machine the work was not parked yet when it ended, and the operation this test then left behind timed out
+      // every test after it.
+      await vi.waitFor(() => {
+        expect(markCacheClean).toBeDefined();
+      }, { interval: 5, timeout: 4000 });
       expect(triggerMock).not.toHaveBeenCalled();
       expect(await countIndexingNotices()).toBe(1);
       markCacheClean?.();
