@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 4.4.1
+
+This release has 1 fix, 1 improvement and 1 documentation change. 4 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
+
+### Fixed
+
+- do not keep the old names of notes after a burst of external renames
+
+### Improved
+
+- spend less processor time on a rescan after a burst of changes
+
+### Documentation
+
+- record how the batched rescan performs in a real vault
+
 ## 4.4.0
 
 This release has 1 new feature, 2 fixes and 1 documentation change. 2 maintenance commits (tests, build, CI, refactoring, dependencies) are not listed.
