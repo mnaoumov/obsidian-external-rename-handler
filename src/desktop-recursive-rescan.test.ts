@@ -2,7 +2,11 @@ import type { FSWatcher } from 'chokidar';
 
 import { noopAsync } from '@mnaoumov/typescript-lib/function';
 import { castTo } from '@mnaoumov/typescript-lib/object-utils';
-import { join } from 'node:path';
+import {
+  join,
+  resolve,
+  sep
+} from 'node:path';
 import {
   beforeEach,
   describe,
@@ -11,7 +15,7 @@ import {
   vi
 } from 'vitest';
 
-const ROOT = join('/vault', 'root');
+const ROOT = resolve('/vault', 'root');
 const BASE_DEPTH = 0;
 
 const hoisted = vi.hoisted(() => ({
@@ -19,7 +23,9 @@ const hoisted = vi.hoisted(() => ({
   errorCodes: new Map<string, string>(),
   // Directory listings by absolute path.
   folders: new Map<string, Record<string, 'file' | 'folder' | 'link'>>(),
-  pendingReadCounts: { current: 0, max: 0 }
+  pendingReadCounts: { current: 0, max: 0 },
+  // What every file on the disk looks like.
+  stats: { ino: 1, mtimeMs: 1000, size: 10 }
 }));
 
 vi.mock('node:fs/promises', () => {
@@ -37,7 +43,7 @@ vi.mock('node:fs/promises', () => {
       if (code) {
         fail(code);
       }
-      return { isFile: (): boolean => true, path };
+      return { ...hoisted.stats, isFile: (): boolean => true };
     }),
     readdir: vi.fn(async (path: string) => {
       await noopAsync();
@@ -64,8 +70,11 @@ describe('replaceRecursiveRescan', () => {
   type EntryKind = 'file' | 'folder' | 'link';
   const helper = castTo<WatchHelper>({});
   const changedPaths = new Set<string>();
+  const hasChangedSinceObserved = vi.fn((path: string) => changedPaths.has(path));
+  const observed = new Map<string>();
   const trackedFolders = new Map<string, string[]>();
   const isHelperActive = vi.fn(() => true);
+  const peekDirectory = vi.fn((path: string) => toDirectory(trackedFolders.get(path)));
   const reconcileNativeTrigger = vi.fn<ReconcileNativeTrigger>(() => noopAsync());
 
   beforeEach(() => {
@@ -74,6 +83,7 @@ describe('replaceRecursiveRescan', () => {
     hoisted.folders.clear();
     hoisted.pendingReadCounts.max = 0;
     changedPaths.clear();
+    observed.clear();
     trackedFolders.clear();
     isHelperActive.mockReturnValue(true);
   });
@@ -83,16 +93,19 @@ describe('replaceRecursiveRescan', () => {
     trackedFolders.set(join(ROOT, path), trackedNames);
   }
 
-  async function rescan(): Promise<(null | string)[]> {
+  function toDirectory(names: string[] | undefined): unknown {
+    return names && { getChildren: (): string[] => names };
+  }
+
+  // `chokidar`'s own maps know a path by its absolute form with forward slashes.
+  function toKey(path: string): string {
+    return path.replaceAll(sep, '/');
+  }
+
+  async function rescan(watched = new Map([...trackedFolders].map(([path, names]) => [toKey(path), toDirectory(names)]))): Promise<(null | string)[]> {
     const watcher = castTo<FSWatcher>({
       handler: { isHelperActive, reconcileNativeTrigger },
-      tree: {
-        changedSinceObserved: (path: string): boolean => changedPaths.has(path),
-        peekDirectory: (path: string): unknown => {
-          const names = trackedFolders.get(path);
-          return names && { getChildren: (): string[] => names };
-        }
-      }
+      tree: { changedSinceObserved: hasChangedSinceObserved, observed, peekDirectory, watched }
     });
     replaceRecursiveRescan(watcher);
     await watcher.handler.rescanRecursiveTree(ROOT, helper, BASE_DEPTH);
@@ -119,6 +132,39 @@ describe('replaceRecursiveRescan', () => {
       undefined,
       BASE_DEPTH
     );
+  });
+
+  it('should look an unchanged entry up without having its path resolved', async () => {
+    setFolder('', { folder: 'folder' });
+    setFolder('folder', { 'same.md': 'file' });
+    observed.set(toKey(join(ROOT, 'folder', 'same.md')), { kind: 'file', ...hoisted.stats });
+
+    expect(await rescan()).toEqual([]);
+    expect(hasChangedSinceObserved).not.toHaveBeenCalled();
+    expect(peekDirectory).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { ino: 2 },
+    { kind: 'directory' },
+    { mtimeMs: 2000 },
+    { size: 20 }
+  ])('should let the watcher judge a file that was last seen with %o', async (difference) => {
+    setFolder('', { 'note.md': 'file' });
+    const path = join(ROOT, 'note.md');
+    observed.set(toKey(path), { kind: 'file', ...hoisted.stats, ...difference });
+
+    expect(await rescan()).toEqual([]);
+
+    changedPaths.add(path);
+    expect(await rescan()).toEqual(['note.md']);
+  });
+
+  it('should ask the watcher for a folder it knows by another key', async () => {
+    setFolder('', { 'note.md': 'file' });
+
+    expect(await rescan(new Map())).toEqual([]);
+    expect(peekDirectory).toHaveBeenCalledWith(ROOT);
   });
 
   it('should reconcile a new folder without listing it', async () => {

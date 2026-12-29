@@ -1,5 +1,8 @@
 import type { FSWatcher } from 'chokidar';
-import type { Dirent } from 'node:fs';
+import type {
+  Dirent,
+  Stats
+} from 'node:fs';
 
 import { castTo } from '@mnaoumov/typescript-lib/object-utils';
 import {
@@ -7,11 +10,15 @@ import {
   readdir
 } from 'node:fs/promises';
 import {
-  join,
-  relative
+  relative,
+  resolve,
+  sep
 } from 'node:path';
 
 type ObservationEngine = FSWatcher['handler'];
+
+type ObservedPathFact = ReturnType<FSWatcher['tree']['observed']['get']>;
+
 interface RecursiveRescanConstructorParams {
   readonly baseDepth: number;
   readonly helper: WatchHelper;
@@ -21,6 +28,8 @@ interface RecursiveRescanConstructorParams {
 
 interface RescanEntry {
   readonly isDirectory: boolean;
+  // What `chokidar`'s maps know the entry by: its absolute path with forward slashes.
+  readonly key: string;
   readonly path: string;
 }
 
@@ -53,7 +62,7 @@ class RecursiveRescan {
     this.helper = params.helper;
     this.root = params.root;
     this.watcher = params.watcher;
-    this.pendingEntries = [{ isDirectory: true, path: params.root }];
+    this.pendingEntries = [{ isDirectory: true, key: resolve(params.root).replaceAll(sep, '/'), path: params.root }];
   }
 
   public async run(): Promise<void> {
@@ -62,7 +71,7 @@ class RecursiveRescan {
         return;
       }
       const changedPaths = await Promise.all(
-        this.pendingEntries.splice(-BATCH_SIZE).map(async (entry) => entry.isDirectory ? this.checkFolder(entry.path) : this.checkFile(entry.path))
+        this.pendingEntries.splice(-BATCH_SIZE).map(async (entry) => entry.isDirectory ? this.checkFolder(entry) : this.checkFile(entry))
       );
       for (const path of changedPaths.flat()) {
         await this.reconcile(path);
@@ -75,17 +84,21 @@ class RecursiveRescan {
     }
   }
 
-  private async checkFile(path: string): Promise<string[]> {
+  private async checkFile({ key, path }: RescanEntry): Promise<string[]> {
+    const { tree } = this.watcher;
     try {
       const stats = await lstat(path);
-      return stats.isFile() && this.watcher.tree.changedSinceObserved(path, stats) ? [path] : [];
+      if (!stats.isFile() || isObservedFile(tree.observed.get(key), stats)) {
+        return [];
+      }
+      return tree.changedSinceObserved(path, stats) ? [path] : [];
     } catch (error) {
       this.handleReadError(path, error);
       return [];
     }
   }
 
-  private async checkFolder(path: string): Promise<string[]> {
+  private async checkFolder({ key, path }: RescanEntry): Promise<string[]> {
     let children: Dirent[];
     try {
       children = await readdir(path, { withFileTypes: true });
@@ -94,18 +107,23 @@ class RecursiveRescan {
       return [];
     }
 
-    const trackedNames = new Set(this.watcher.tree.peekDirectory(path)?.getChildren());
+    const { tree } = this.watcher;
+    const trackedNames = new Set((tree.watched.get(key) ?? tree.peekDirectory(path))?.getChildren());
     const newPaths: string[] = [];
     for (const child of children) {
-      const childPath = join(path, child.name);
-      if (!trackedNames.delete(child.name)) {
+      const { name } = child;
+      const childPath = path + sep + name;
+      if (!trackedNames.delete(name)) {
         newPaths.push(childPath);
-      } else if (child.isDirectory() || child.isFile()) {
-        this.pendingEntries.push({ isDirectory: child.isDirectory(), path: childPath });
+        continue;
+      }
+      const isDirectory = child.isDirectory();
+      if (isDirectory || child.isFile()) {
+        this.pendingEntries.push({ isDirectory, key: `${key}/${name}`, path: childPath });
       }
     }
     for (const name of trackedNames) {
-      this.missingPaths.push(join(path, name));
+      this.missingPaths.push(path + sep + name);
     }
     return newPaths;
   }
@@ -154,4 +172,16 @@ export function replaceRecursiveRescan(watcher: FSWatcher): void {
   watcher.handler.rescanRecursiveTree = async (root, helper, baseDepth): Promise<void> => {
     await new RecursiveRescan({ baseDepth, helper, root, watcher }).run();
   };
+}
+
+/**
+ * Checks whether a file is as `chokidar` last saw it, which nearly every file of a rescan is. Anything else is left for
+ * `chokidar` itself to judge, which first resolves the file's path.
+ *
+ * @param fact - What `chokidar` last saw.
+ * @param stats - The file's current stats.
+ * @returns Whether the file is unchanged.
+ */
+function isObservedFile(fact: ObservedPathFact, stats: Stats): boolean {
+  return fact?.kind === 'file' && fact.size === stats.size && fact.mtimeMs === stats.mtimeMs && fact.ino === stats.ino;
 }
