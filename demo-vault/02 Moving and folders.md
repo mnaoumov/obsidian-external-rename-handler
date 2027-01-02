@@ -14,14 +14,14 @@ As in [01 External renames](<./01 External renames.md>), install [Advanced Renam
 mv "Rename me externally.md" "References/Rename me externally.md"
 ```
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Move the note into References/ from outside Obsidian
 ---
 await require('/demoSetup.ts').moveExternally(app);
 ```
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Reset the demo notes
 ---
@@ -33,7 +33,7 @@ await require('/demoSetup.ts').resetDemo(app);
 1. In your OS file manager or terminal, rename the `References` folder to something else, for example `Linked notes`.
 2. Back in Obsidian, links that pointed into that folder are updated to the new folder path.
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Rename the References folder from outside Obsidian
 ---
