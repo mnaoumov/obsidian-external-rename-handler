@@ -24,14 +24,14 @@ mv "Rename me externally.md" "Renamed externally.md"
 
 Or press the button - it renames the file through Node's `fs`, never through Obsidian's own API, which is exactly what your file manager does and what makes the rename *external*:
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Rename the note from outside Obsidian
 ---
 await require('/demoSetup.ts').renameExternally(app);
 ```
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Reset the demo notes
 ---

@@ -15,14 +15,14 @@ Open **Settings -> Community plugins -> `External Rename Handler`** to configure
 
 Worth seeing rather than reading: force polling with a long interval (the native watcher is then not used), rename the note from [01 External renames](<./01 External renames.md>) and watch how long Obsidian takes to notice. Then go back to the default and rename it again: the native watcher reports it at once.
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Always poll, lazily, once every ten seconds
 ---
 await require('/demoSetup.ts').changeSettings(app, { pollingIntervalInMilliseconds: 10000, pollingMode: 'always' });
 ```
 
-```code-button
+```codescript-toolkit-button
 ---
 caption: Back to the default (poll automatically, every two seconds where needed)
 ---
